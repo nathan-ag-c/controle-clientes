@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self' https:">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f766e">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="Clientes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<title>Controle de Clientes</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+  <aside class="side" id="side">
+    <div class="brand"><div class="logo">R$</div><div><strong>Controle de Clientes</strong><div class="sub" id="userInfo"></div></div></div>
+    <nav id="nav">
+      <a href="#/" data-r="inicio"><i>🏠</i><span>Início</span></a>
+      <a href="#/clientes" data-r="clientes"><i>👥</i><span>Clientes</span></a>
+      <a href="#/relatorio" data-r="relatorio"><i>📊</i><span>Relatório</span></a>
+      <a href="#/config" data-r="config"><i>⚙️</i><span>Ajustes</span></a>
+    </nav>
+    <div class="side-foot"><span class="dot" id="dot"></span><span id="syncTxt">—</span></div>
+  </aside>
+  <main id="view" tabindex="-1"></main>
+</div>
+
+<div class="toast" id="toast" hidden></div>
+
+<script src="config.js"></script>
+<script src="core.js"></script>
+<script src="seed.js"></script>
+<script src="store-demo.js"></script>
+<script src="auth.js"></script>
+<script src="store-sheets.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

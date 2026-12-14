@@ -1,0 +1,444 @@
+'use strict';
+/* Interface do Controle de Clientes. Fala com a planilha só através de window.Store. */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const slug = (s) => s.replace(/\s+/g, '-');
+const MSG_PADRAO = 'Olá, {primeiro_nome}! Tudo bem? Passando para lembrar da mensalidade de {mes}, no valor de {valor}, com vencimento em {vencimento}. Qualquer dúvida é só me chamar. Obrigado!';
+
+const S = { clientes: [], lancamentos: [], config: { mensagemCobranca: MSG_PADRAO, diasAlerta: 3 },
+  mes: Core.mesAtual(), cliFiltro: 'ativos', cliBusca: '', syncedAt: null, carregado: false, offline: false };
+const cliente = (id) => S.clientes.find((c) => c.id === id);
+const lanc = (id) => S.lancamentos.find((l) => l.id === id);
+
+/* ---------- utilidades de interface ---------- */
+function toast(msg, o = {}) {
+  const t = $('#toast');
+  t.innerHTML = esc(msg) + (o.action ? `<button class="link" id="toastAct">${esc(o.action.label)}</button>` : '');
+  t.className = 'toast' + (o.err ? ' err' : ''); t.hidden = false;
+  if (o.action) $('#toastAct').onclick = () => { t.hidden = true; o.action.fn(); };
+  clearTimeout(toast.t); toast.t = setTimeout(() => (t.hidden = true), o.err ? 7000 : o.action ? 7000 : 2600);
+}
+function dialog(html, onMount) {
+  const d = document.createElement('dialog'); d.innerHTML = html; document.body.appendChild(d);
+  d.addEventListener('close', () => d.remove());
+  d.addEventListener('click', (e) => { if (e.target === d) d.close(); }); // clicar fora fecha
+  d.showModal(); if (onMount) onMount(d); return d;
+}
+function ask({ titulo, texto, botoes }) {
+  return new Promise((res) => {
+    let val = null;
+    const d = dialog(`<div class="dlg"><h2>${esc(titulo)}</h2><p style="margin:0">${texto}</p>
+      <div class="dlg-actions">${botoes.map((b, i) => `<button class="btn ${b.cls || ''}" data-i="${i}">${esc(b.label)}</button>`).join('')}</div></div>`,
+      (dd) => dd.addEventListener('click', (e) => { const b = e.target.closest('button[data-i]'); if (b) { val = botoes[+b.dataset.i].value; dd.close(); } }));
+    d.addEventListener('close', () => res(val));
+  });
+}
+async function run(fn, okMsg) {
+  try { const r = await fn(); if (okMsg) toast(okMsg); return r; }
+  catch (e) { toast(e.message || 'Algo deu errado.', { err: true }); return undefined; }
+}
+const hue = (s) => { let h = 0; for (const c of s) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+const iniciais = (n) => String(n).trim().split(/\s+/).slice(0, 2).map((p) => p[0]).join('').toUpperCase();
+const avatar = (n, lg) => `<div class="avatar ${lg ? 'lg' : ''}" style="background:hsl(${hue(n)} 45% 42%)">${esc(iniciais(n))}</div>`;
+const badge = (txt) => `<span class="badge b-${slug(txt)}">${esc(txt)}</span>`;
+const plural = (n, s, p) => `${n} ${n === 1 ? s : p}`;
+const cmpNome = (a, b) => a.nome.localeCompare(b.nome, 'pt-BR', { sensitivity: 'base' });
+const hojeLongo = () => new Date().toLocaleDateString('pt-BR', { weekday: 'long', day: 'numeric', month: 'long' });
+
+function subStatus(l) {
+  if (l.status === 'PAGO') return l.dataPagamento ? 'pago em ' + Core.fmtData(l.dataPagamento) : '';
+  if (l.dias === null) return '';
+  return l.dias < 0 ? plural(-l.dias, 'dia de atraso', 'dias de atraso') : l.dias === 0 ? 'vence hoje' : l.dias === 1 ? 'vence amanhã' : `vence em ${l.dias} dias`;
+}
+
+/* ---------- dados ---------- */
+async function recarregar(silencioso) {
+  try {
+    const d = await Store.carregar();
+    S.clientes = d.clientes || []; S.lancamentos = d.lancamentos || [];
+    S.config = Object.assign({ mensagemCobranca: MSG_PADRAO, diasAlerta: 3 }, d.config || {});
+    S.syncedAt = new Date(); S.offline = false; S.carregado = true;
+    if (!silencioso) toast('Dados atualizados');
+  } catch (e) {
+    S.offline = true; if (!silencioso || !S.carregado) toast(e.message || 'Não foi possível carregar.', { err: true });
+  }
+  atualizarRodape(); render();
+}
+function atualizarRodape() {
+  $('#dot').className = 'dot' + (S.offline ? ' off' : '');
+  $('#syncTxt').textContent = S.offline ? 'Sem conexão' : S.syncedAt ? 'Atualizado às ' + S.syncedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '—';
+  const u = Store.usuario(); $('#userInfo').textContent = u.nome;
+}
+
+/* ---------- ações ---------- */
+async function marcarPago(id) {
+  const l = lanc(id); if (!l) return;
+  const antes = { ...l };
+  const novo = { ...l, pago: 'SIM', dataPagamento: Core.hojeISO() };
+  const ok = await run(async () => { const s = await Store.salvarLancamento(novo); Object.assign(l, s); return true; });
+  if (!ok) return;
+  render();
+  toast('Marcado como pago', { action: { label: 'Desfazer', fn: async () => { await run(async () => { Object.assign(l, await Store.salvarLancamento(antes)); }); render(); } } });
+}
+async function excluirLancamento(id) {
+  const l = lanc(id); if (!l) return;
+  if (!confirm(`Excluir o lançamento de ${Core.fmtMes(l.referencia)} (${Core.brl(l.valor)})?`)) return;
+  await run(async () => { await Store.removerLancamento(id); S.lancamentos = S.lancamentos.filter((x) => x.id !== id); }, 'Lançamento excluído');
+  render();
+}
+function pendentesParaCobrar(clienteId, lancId) {
+  if (lancId) { const l = lanc(lancId); return l ? [Core.comStatus(l)] : []; }
+  const sit = Core.situacaoCliente(cliente(clienteId), S.lancamentos);
+  return sit.vencidos.length ? sit.vencidos : sit.abertos.slice(0, 1);
+}
+
+/* ---------- roteador ---------- */
+function render() {
+  const y = window.scrollY;
+  const [r, id] = location.hash.replace(/^#\/?/, '').split('/');
+  const rota = r || 'inicio';
+  $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.r === (rota === 'cliente' ? 'clientes' : rota)));
+  const v = $('#view');
+  if (!S.carregado) { v.innerHTML = '<div class="loading">Carregando…</div>'; return; }
+  const views = { inicio: viewInicio, clientes: viewClientes, cliente: () => viewFicha(id), relatorio: viewRelatorio, config: viewConfig };
+  v.innerHTML = (views[rota] || viewInicio)();
+  if (rota === 'clientes') listaClientes();
+  if (rota === 'config') bindConfig();
+  window.scrollTo(0, y);
+}
+window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
+
+/* ---------- INÍCIO ---------- */
+function rowAlerta(l) {
+  const c = cliente(l.clienteId); if (!c) return '';
+  return `<div class="row alerta" data-go="#/cliente/${c.id}">${avatar(c.nome)}
+    <div class="main"><div class="name">${esc(c.nome)}</div><div class="small">${Core.fmtMes(l.referencia)} · ${subStatus(l)}</div></div>
+    <div class="val">${Core.brl(l.valor)}</div>
+    <div class="acts"><button class="btn sm wa" data-act="cobrar" data-c="${c.id}" data-l="${l.id}" title="Cobrar no WhatsApp">💬<span class="txt"> Cobrar</span></button>
+    <button class="btn sm" data-act="pagar" data-l="${l.id}" title="Marcar como pago">✔<span class="txt"> Pago</span></button></div></div>`;
+}
+function navMes() {
+  return `<div class="monthnav no-print"><button class="icon" data-act="mes" data-d="-1" aria-label="Mês anterior">‹</button><b>${Core.fmtMes(S.mes)}</b><button class="icon" data-act="mes" data-d="1" aria-label="Próximo mês">›</button></div>`;
+}
+function viewInicio() {
+  const dias = +S.config.diasAlerta || 3;
+  const al = Core.alertas(S.clientes, S.lancamentos, dias);
+  const r = Core.resumoMes(S.lancamentos.filter((l) => cliente(l.clienteId)), S.mes);
+  const maxV = 6;
+  const painelV = al.vencidos.length ? `<section class="panel danger"><div class="panel-h"><h2>🔴 Em atraso</h2><span class="meta">${plural(al.vencidos.length, 'lançamento', 'lançamentos')} · ${Core.brl(al.totalVencido)}</span></div>
+      ${al.vencidos.slice(0, maxV).map(rowAlerta).join('')}
+      ${al.vencidos.length > maxV ? `<div class="row static"><a href="#/clientes" data-act="verAtraso">Ver todos os ${al.vencidos.length} em atraso →</a></div>` : ''}</section>` : '';
+  const painelP = al.proximos.length ? `<section class="panel warn"><div class="panel-h"><h2>🟡 Vencem em até ${plural(dias, 'dia', 'dias')}</h2><span class="meta">${plural(al.proximos.length, 'lançamento', 'lançamentos')} · ${Core.brl(al.totalProximos)}</span></div>${al.proximos.map(rowAlerta).join('')}</section>` : '';
+  const tudoOk = !al.vencidos.length && !al.proximos.length ? `<section class="panel good"><div class="panel-h"><h2>🎉 Tudo em dia</h2><span class="meta">Nada vencido nem vencendo nos próximos ${plural(dias, 'dia', 'dias')}.</span></div></section>` : '';
+  return `<div class="page-head"><div><h1>Início</h1><div class="sub cap1">${hojeLongo()}</div></div>
+    <div class="head-actions"><button class="btn primary" data-act="gerar">⚡ Gerar mensalidades</button></div></div>
+    ${Store.mode === 'sheets' && S.carregado && !S.clientes.length ? `<section class="panel"><div class="panel-h"><h2>📥 Planilha vazia</h2></div><div class="panel-b">
+      <p style="margin:0 0 12px">Essa planilha ainda não tem clientes. Para trazer os clientes da planilha antiga, escolha o arquivo <b>dados-migrados.json</b> (ou um backup .json baixado pelo app).</p>
+      <label class="btn primary" style="cursor:pointer">Escolher arquivo de dados<input type="file" id="impArq" accept=".json,application/json" hidden></label></div></section>` : ''}
+    ${painelV}${painelP}${tudoOk}
+    <div class="page-head" style="margin:22px 0 10px"><h2 style="font-size:17px">Resumo do mês</h2>${navMes()}</div>
+    <div class="cards">
+      <div class="kpi all"><div class="l">Previsto</div><div class="v">${Core.brl(r.previsto)}</div><div class="n">${plural(r.lancamentos.length - r.qtd['GRÁTIS'], 'lançamento', 'lançamentos')}</div></div>
+      <div class="kpi ok"><div class="l">Recebido</div><div class="v">${Core.brl(r.recebido)}</div><div class="n">${plural(r.qtd.PAGO, 'pago', 'pagos')}</div></div>
+      <div class="kpi open"><div class="l">A receber</div><div class="v">${Core.brl(r.aberto)}</div><div class="n">${plural(r.qtd['EM ABERTO'], 'em aberto', 'em aberto')}</div></div>
+      <div class="kpi late"><div class="l">Vencido</div><div class="v">${Core.brl(r.vencido)}</div><div class="n">${plural(r.qtd.VENCIDO, 'vencido', 'vencidos')}</div></div>
+    </div>
+    <div class="panel"><div class="panel-b"><div style="display:flex;justify-content:space-between"><span>Recebimento do mês</span><b>${Math.round(r.recebimento * 100)}%</b></div><div class="bar"><span style="width:${Math.round(r.recebimento * 100)}%"></span></div>
+    ${r.lancamentos.length ? '' : `<p class="hint" style="margin:10px 0 0">Ainda não há lançamentos em ${Core.fmtMes(S.mes)}. Use “Gerar mensalidades”.</p>`}</div></div>`;
+}
+
+function abrirGerar() {
+  const meses = [-1, 0, 1, 2].map((n) => Core.addMeses(Core.mesAtual(), n));
+  const mesIni = meses.includes(S.mes) ? S.mes : Core.mesAtual();
+  dialog(`<div class="dlg"><h2>Gerar mensalidades</h2>
+    <label>Mês de referência<select id="gMes">${meses.map((m) => `<option value="${m}" ${m === mesIni ? 'selected' : ''}>${Core.fmtMes(m)}</option>`).join('')}</select></label>
+    <div id="gInfo"></div>
+    <div class="dlg-actions"><button class="btn" data-x>Cancelar</button><button class="btn primary" id="gOk">Gerar</button></div></div>`, (d) => {
+    const calc = () => {
+      const ref = $('#gMes', d).value; const novos = Core.gerarMensalidades(S.clientes, S.lancamentos, ref);
+      const ja = S.lancamentos.filter((l) => l.referencia === ref && cliente(l.clienteId)).length;
+      const tot = Core.soma(novos);
+      $('#gInfo', d).innerHTML = novos.length
+        ? `<p style="margin:0"><b>${plural(novos.length, 'cliente receberá', 'clientes receberão')}</b> um lançamento em ${Core.fmtMes(ref)} · total ${Core.brl(tot)}${ja ? ` <span class="hint">(${ja} já ${ja === 1 ? 'existe' : 'existem'} e não serão duplicados)</span>` : ''}</p>
+           <div class="scroll">${novos.map((n) => { const c = cliente(n.clienteId); return `<div class="row static"><div class="main"><div class="name">${esc(c.nome)}</div><div class="small">vence ${Core.fmtData(n.vencimento)}</div></div><div class="val">${n.pago === 'GRATIS' ? 'grátis' : Core.brl(n.valor)}</div></div>`; }).join('')}</div>
+           <p class="hint" style="margin:0">Usa o valor e o dia de vencimento de cada cliente. Clientes inativos não entram.</p>`
+        : `<p class="hint" style="margin:0">Nada a gerar: todos os clientes ativos já têm lançamento em ${Core.fmtMes(ref)}.</p>`;
+      $('#gOk', d).disabled = !novos.length; d._novos = novos; d._ref = ref;
+    };
+    $('#gMes', d).onchange = calc; calc();
+    $('[data-x]', d).onclick = () => d.close();
+    $('#gOk', d).onclick = async () => {
+      $('#gOk', d).disabled = true;
+      const salvos = await run(() => Store.salvarLancamentos(d._novos));
+      if (!salvos) { $('#gOk', d).disabled = false; return; }
+      S.lancamentos.push(...salvos); S.mes = d._ref; d.close(); render(); toast(`${plural(salvos.length, 'lançamento gerado', 'lançamentos gerados')}`);
+    };
+  });
+}
+
+/* ---------- CLIENTES ---------- */
+function viewClientes() {
+  return `<div class="page-head"><h1>Clientes</h1><div class="head-actions"><button class="btn primary" data-act="novoCliente">+ Novo cliente</button></div></div>
+    <div class="toolbar"><input id="busca" type="search" placeholder="Buscar por nome, telefone ou observação…" value="${esc(S.cliBusca)}" autocomplete="off"></div>
+    <div class="chips" id="chips" style="margin-bottom:12px"></div>
+    <div class="panel" id="cliLista"></div>`;
+}
+function listaClientes() {
+  const sits = S.clientes.map((c) => ({ c, s: Core.situacaoCliente(c, S.lancamentos) }));
+  const filtros = { ativos: (x) => x.c.ativo, atraso: (x) => x.c.ativo && x.s.vencidos.length > 0, inativos: (x) => !x.c.ativo, todos: () => true };
+  const nomes = { ativos: 'Ativos', atraso: 'Em atraso', inativos: 'Inativos', todos: 'Todos' };
+  $('#chips').innerHTML = Object.keys(filtros).map((k) => `<button class="chip ${S.cliFiltro === k ? 'on' : ''}" data-act="filtro" data-f="${k}">${nomes[k]}<small>${sits.filter(filtros[k]).length}</small></button>`).join('');
+  const q = Core.norm(S.cliBusca);
+  let l = sits.filter(filtros[S.cliFiltro]).filter((x) => !q || Core.norm([x.c.nome, x.c.telefone, x.c.email, x.c.observacao].join(' ')).includes(q));
+  l.sort(S.cliFiltro === 'atraso' ? (a, b) => b.s.diasAtraso - a.s.diasAtraso || cmpNome(a.c, b.c) : (a, b) => cmpNome(a.c, b.c));
+  $('#cliLista').innerHTML = l.length ? l.map(({ c, s }) => {
+    const tag = s.tag === 'EM ATRASO' ? `<span class="badge b-EM-ATRASO">Em atraso · ${plural(s.diasAtraso, 'dia', 'dias')}</span>` : badge(s.tag === 'EM DIA' ? 'EM DIA' : s.tag);
+    return `<div class="row" data-go="#/cliente/${c.id}">${avatar(c.nome)}<div class="main"><div class="name">${esc(c.nome)}</div>
+      <div class="small">${esc(c.telefone || 'sem telefone')}${s.proximo ? ' · próx. venc. ' + Core.fmtData(s.proximo.vencimento) : ''}</div></div>
+      <div style="text-align:right"><div class="val">${c.isento ? 'isento' : Core.brl(c.valor)}</div><div class="small">${tag}</div></div></div>`;
+  }).join('') : `<div class="empty">${S.clientes.length ? 'Nenhum cliente encontrado.' : 'Nenhum cliente ainda. Clique em “+ Novo cliente”.'}</div>`;
+}
+
+/* ---------- FICHA DO CLIENTE ---------- */
+function viewFicha(id) {
+  const c = cliente(id);
+  if (!c) return `<div class="empty">Cliente não encontrado. <a href="#/clientes">Voltar</a></div>`;
+  const s = Core.situacaoCliente(c, S.lancamentos);
+  const hist = s.lancamentos.slice().sort((a, b) => b.vencimento.localeCompare(a.vencimento));
+  const pend = s.vencidos.length || s.abertos.length;
+  const tag = s.tag === 'EM ATRASO' ? `<span class="badge b-EM-ATRASO">Em atraso · ${Core.brl(s.valorVencido)}</span>` : badge(s.tag);
+  return `<p class="no-print" style="margin:0 0 10px"><a href="#/clientes">‹ Clientes</a></p>
+    <div class="page-head"><div style="display:flex;gap:14px;align-items:center">${avatar(c.nome, true)}<div><h1>${esc(c.nome)}</h1><div style="margin-top:4px">${tag}</div></div></div>
+      <div class="head-actions"><button class="btn wa ${pend ? '' : 'disabled'}" data-act="cobrar" data-c="${c.id}">💬 Cobrar no WhatsApp</button><button class="btn" data-act="editarCliente" data-c="${c.id}">✎ Editar dados</button></div></div>
+    <section class="panel"><div class="panel-h"><h2>Dados</h2></div><div class="panel-b"><dl class="info">
+      <div><dt>Telefone</dt><dd>${esc(c.telefone) || '—'}</dd></div><div><dt>E-mail</dt><dd>${esc(c.email) || '—'}</dd></div>
+      <div><dt>Mensalidade</dt><dd>${c.isento ? 'Isento (grátis)' : Core.brl(c.valor)}</dd></div><div><dt>Vence todo dia</dt><dd>${esc(c.diaVencimento)}</dd></div></dl></div></section>
+    <section class="panel"><div class="panel-h"><h2>Observações</h2><button class="btn sm" data-act="salvarObs" data-c="${c.id}">Salvar</button></div>
+      <div class="panel-b"><textarea id="obsCli" placeholder="Anotações sobre este cliente…" aria-label="Observações">${esc(c.observacao)}</textarea></div></section>
+    <section class="panel"><div class="panel-h"><h2>Histórico de pagamentos</h2><button class="btn sm" data-act="novoLanc" data-c="${c.id}">+ Lançamento</button></div>
+      ${hist.length ? hist.map((l) => `<div class="row static"><div class="main"><div class="name" style="text-transform:capitalize">${Core.fmtMes(l.referencia)}</div>
+        <div class="small">vence ${Core.fmtData(l.vencimento)} · ${esc(l.forma)}${l.obs ? ' · ' + esc(l.obs) : ''}</div></div>
+        <div style="text-align:right"><div class="val">${Core.brl(l.valor)}</div><div>${badge(l.status)}</div><div class="small">${subStatus(l)}</div></div>
+        <div class="acts">${l.status === 'PAGO' || l.status === 'GRÁTIS' ? '' : `<button class="icon" data-act="pagar" data-l="${l.id}" title="Marcar como pago" aria-label="Marcar como pago">✔</button><button class="icon" data-act="cobrar" data-c="${c.id}" data-l="${l.id}" title="Cobrar" aria-label="Cobrar">💬</button>`}
+        <button class="icon" data-act="editarLanc" data-l="${l.id}" title="Editar" aria-label="Editar">✎</button><button class="icon" data-act="delLanc" data-l="${l.id}" title="Excluir" aria-label="Excluir">🗑</button></div></div>`).join('')
+        : '<div class="empty">Sem lançamentos ainda.</div>'}</section>`;
+}
+
+function abrirCliente(c) {
+  const novo = !c; c = c || { nome: '', telefone: '', email: '', valor: '', diaVencimento: 10, observacao: '', ativo: true, isento: false };
+  dialog(`<form class="dlg" id="fCli" autocomplete="off"><h2>${novo ? 'Novo cliente' : 'Editar cliente'}</h2><div class="grid">
+    <label class="full">Nome *<input name="nome" required value="${esc(c.nome)}"></label>
+    <label>Telefone (WhatsApp)<input name="telefone" type="tel" inputmode="tel" placeholder="(11) 91234-5678" value="${esc(c.telefone)}"></label>
+    <label>E-mail<input name="email" type="email" value="${esc(c.email)}"></label>
+    <label>Mensalidade (R$)<input name="valor" type="number" inputmode="decimal" step="0.01" min="0" value="${esc(c.valor)}"></label>
+    <label>Vence todo dia<input name="diaVencimento" type="number" inputmode="numeric" min="1" max="31" required value="${esc(c.diaVencimento)}"></label>
+    <label class="chk"><input type="checkbox" name="ativo" ${c.ativo !== false ? 'checked' : ''}> Cliente ativo (recebe mensalidade)</label>
+    <label class="chk"><input type="checkbox" name="isento" ${c.isento ? 'checked' : ''}> Isento (grátis)</label>
+    <label class="full">Observações<textarea name="observacao">${esc(c.observacao)}</textarea></label></div>
+    <p class="hint" style="margin:0">Mudar a mensalidade vale para os próximos meses; os já gerados não mudam.</p>
+    <div class="error" id="cErr" hidden></div>
+    <div class="dlg-actions">${novo ? '' : '<button type="button" class="btn danger left" id="cDel">Excluir cliente</button>'}<button type="button" class="btn" data-x>Cancelar</button><button class="btn primary">Salvar</button></div></form>`, (d) => {
+    $('[data-x]', d).onclick = () => d.close();
+    $('[name=nome]', d).focus();
+    if (!novo) $('#cDel', d).onclick = async () => {
+      const n = S.lancamentos.filter((l) => l.clienteId === c.id).length;
+      if (!confirm(`Excluir ${c.nome}?\n\nIsso também apaga ${plural(n, 'lançamento', 'lançamentos')} do histórico e não pode ser desfeito.\nSe ele só parou de pagar, prefira desmarcar “Cliente ativo”.`)) return;
+      const ok = await run(async () => { await Store.removerCliente(c.id); return true; }); if (!ok) return;
+      S.clientes = S.clientes.filter((x) => x.id !== c.id); S.lancamentos = S.lancamentos.filter((l) => l.clienteId !== c.id);
+      d.close(); location.hash = '#/clientes'; render(); toast('Cliente excluído');
+    };
+    $('#fCli', d).onsubmit = async (e) => {
+      e.preventDefault(); const f = e.target.elements;
+      const dia = parseInt(f.diaVencimento.value, 10);
+      if (!(dia >= 1 && dia <= 31)) { $('#cErr', d).textContent = 'O dia de vencimento deve ser entre 1 e 31.'; $('#cErr', d).hidden = false; return; }
+      const obj = { ...c, nome: f.nome.value.trim().replace(/\s+/g, ' '), telefone: f.telefone.value.trim(), email: f.email.value.trim(),
+        valor: parseFloat(f.valor.value) || 0, diaVencimento: dia, observacao: f.observacao.value.trim(), ativo: f.ativo.checked, isento: f.isento.checked };
+      if (!obj.nome) return;
+      const s = await run(() => Store.salvarCliente(obj)); if (!s) return;
+      const i = S.clientes.findIndex((x) => x.id === s.id); if (i >= 0) S.clientes[i] = s; else S.clientes.push(s);
+      d.close(); if (novo) location.hash = '#/cliente/' + s.id; render(); toast('Cliente salvo');
+    };
+  });
+}
+
+function abrirLancamento(l, clienteId) {
+  const novo = !l; const c = cliente(clienteId || l.clienteId);
+  const ref0 = Core.mesAtual();
+  l = l || { clienteId: c.id, referencia: ref0, valor: c.isento ? 0 : c.valor, vencimento: Core.vencimentoDoMes(ref0, c.diaVencimento), forma: 'PIX', pago: c.isento ? 'GRATIS' : 'NÃO', dataPagamento: '', obs: '' };
+  dialog(`<form class="dlg" id="fLan" autocomplete="off"><h2>${novo ? 'Novo lançamento' : 'Editar lançamento'} <span class="hint" style="font-weight:400">· ${esc(c.nome)}</span></h2><div class="grid">
+    <label>Mês de referência<input type="month" name="referencia" required value="${esc(l.referencia)}"></label>
+    <label>Valor (R$)<input name="valor" type="number" inputmode="decimal" step="0.01" min="0" required value="${esc(l.valor)}"></label>
+    <label>Vencimento<input name="vencimento" type="date" required value="${esc(l.vencimento)}"></label>
+    <label>Forma de pagamento<select name="forma">${['PIX', 'DINHEIRO', 'BOLETO', 'CRÉDITO', 'DÉBITO', 'OUTROS'].map((x) => `<option ${x === l.forma ? 'selected' : ''}>${x}</option>`).join('')}</select></label>
+    <label>Situação<select name="pago"><option value="NÃO" ${l.pago === 'NÃO' ? 'selected' : ''}>Não pago</option><option value="SIM" ${l.pago === 'SIM' ? 'selected' : ''}>Pago</option><option value="GRATIS" ${l.pago === 'GRATIS' ? 'selected' : ''}>Grátis</option></select></label>
+    <label>Data do pagamento<input type="date" name="dataPagamento" value="${esc(l.dataPagamento)}"></label>
+    <label class="full">Observação<input name="obs" value="${esc(l.obs)}" placeholder="opcional"></label></div>
+    <div class="error" id="lErr" hidden></div>
+    <div class="dlg-actions"><button type="button" class="btn" data-x>Cancelar</button><button class="btn primary">Salvar</button></div></form>`, (d) => {
+    const f = $('#fLan', d).elements; let vencEditado = !novo;
+    $('[data-x]', d).onclick = () => d.close();
+    f.vencimento.onchange = () => { vencEditado = true; };
+    f.referencia.onchange = () => { if (!vencEditado && f.referencia.value) f.vencimento.value = Core.vencimentoDoMes(f.referencia.value, c.diaVencimento); };
+    f.pago.onchange = () => { if (f.pago.value === 'SIM' && !f.dataPagamento.value) f.dataPagamento.value = Core.hojeISO(); if (f.pago.value === 'NÃO') f.dataPagamento.value = ''; };
+    $('#fLan', d).onsubmit = async (e) => {
+      e.preventDefault();
+      const obj = { ...l, referencia: f.referencia.value, valor: parseFloat(f.valor.value) || 0, vencimento: f.vencimento.value, forma: f.forma.value,
+        pago: f.pago.value, dataPagamento: f.pago.value === 'SIM' ? (f.dataPagamento.value || Core.hojeISO()) : '', obs: f.obs.value.trim() };
+      if (novo && S.lancamentos.some((x) => x.clienteId === c.id && x.referencia === obj.referencia) &&
+          !confirm(`${c.nome} já tem lançamento em ${Core.fmtMes(obj.referencia)}. Criar outro mesmo assim?`)) return;
+      // recorrência: valor diferente do da mensalidade → vale só este mês ou daqui pra frente?
+      let atualizarCliente = false;
+      if (!novo && obj.valor !== +l.valor && obj.valor !== +c.valor && obj.pago !== 'GRATIS') {
+        const esc_ = await ask({ titulo: 'Você mudou o valor', texto: `A mensalidade de ${esc(c.nome)} é <b>${Core.brl(c.valor)}</b> e você colocou <b>${Core.brl(obj.valor)}</b>. Esse valor vale só para este mês ou para os próximos também?`,
+          botoes: [{ label: 'Só este mês', value: 'mes' }, { label: 'Este mês e os próximos', value: 'sempre', cls: 'primary' }, { label: 'Voltar', value: null }] });
+        if (!esc_) return; atualizarCliente = esc_ === 'sempre';
+      }
+      const s = await run(() => Store.salvarLancamento(obj)); if (!s) return;
+      const i = S.lancamentos.findIndex((x) => x.id === s.id); if (i >= 0) S.lancamentos[i] = s; else S.lancamentos.push(s);
+      if (atualizarCliente) { const cs = await run(() => Store.salvarCliente({ ...c, valor: obj.valor })); if (cs) Object.assign(c, cs); }
+      d.close(); render(); toast(atualizarCliente ? `Salvo. Mensalidade de ${c.nome} agora é ${Core.brl(obj.valor)}.` : 'Lançamento salvo');
+    };
+  });
+}
+
+/* ---------- COBRANÇA (WhatsApp) ---------- */
+function abrirCobranca(clienteId, lancId) {
+  const c = cliente(clienteId); const pend = pendentesParaCobrar(clienteId, lancId);
+  if (!pend.length) { toast('Nada pendente para cobrar.'); return; }
+  const vars = Core.varsCobranca(c, pend);
+  dialog(`<div class="dlg"><h2>💬 Cobrar ${esc(c.nome)}</h2>
+    <div class="panel" style="margin:0">${pend.map((l) => `<div class="row static"><div class="main"><div class="name" style="text-transform:capitalize">${Core.fmtMes(l.referencia)}</div><div class="small">${subStatus(l)}</div></div><div class="val">${Core.brl(l.valor)}</div></div>`).join('')}</div>
+    <label>Telefone (WhatsApp)<input id="cbFone" type="tel" inputmode="tel" placeholder="(11) 91234-5678" value="${esc(c.telefone)}"></label>
+    <label>Mensagem (você pode editar antes de enviar)<textarea id="cbMsg" rows="6"></textarea></label>
+    <div class="dlg-actions"><button class="btn left sm" id="cbRest" type="button">Restaurar padrão</button><button class="btn sm" id="cbSalva" type="button">Salvar como padrão</button></div>
+    <div class="error" id="cbErr" hidden>Informe um telefone válido com DDD.</div>
+    <div class="dlg-actions"><button class="btn" data-x>Fechar</button><a class="btn wa" id="cbGo" target="_blank" rel="noopener">Abrir WhatsApp</a></div></div>`, (d) => {
+    const msg = $('#cbMsg', d), fone = $('#cbFone', d), go = $('#cbGo', d);
+    msg.value = Core.renderTemplate(S.config.mensagemCobranca, vars);
+    const atualiza = () => { const url = Core.linkWhatsApp(fone.value, msg.value); if (url) go.href = url; else go.removeAttribute('href'); go.classList.toggle('disabled', !url); $('#cbErr', d).hidden = !!url || !fone.value; };
+    fone.oninput = msg.oninput = atualiza; atualiza();
+    $('[data-x]', d).onclick = () => d.close();
+    $('#cbRest', d).onclick = () => { msg.value = Core.renderTemplate(S.config.mensagemCobranca, vars); atualiza(); };
+    $('#cbSalva', d).onclick = async () => {
+      // guarda o texto atual como padrão, trocando os dados deste cliente de volta pelas variáveis
+      let t = msg.value; const subs = [[vars.primeiro_nome, '{primeiro_nome}'], [vars.valor, '{valor}'], [vars.vencimento, '{vencimento}'], [vars.mes, '{mes}']];
+      subs.forEach(([v, k]) => { if (v) t = t.split(v).join(k); });
+      const cfg = await run(() => Store.salvarConfig({ ...S.config, mensagemCobranca: t }), 'Mensagem padrão salva'); if (cfg) S.config = cfg;
+    };
+    go.addEventListener('click', async () => {
+      if (go.classList.contains('disabled')) return;
+      if (fone.value.trim() !== (c.telefone || '').trim()) { const s = await run(() => Store.salvarCliente({ ...c, telefone: fone.value.trim() })); if (s) { Object.assign(c, s); } }
+    });
+  });
+}
+
+/* ---------- RELATÓRIO ---------- */
+function viewRelatorio() {
+  const r = Core.resumoMes(S.lancamentos.filter((l) => cliente(l.clienteId)), S.mes);
+  const grupo = (st) => r.lancamentos.filter((l) => l.status === st).sort((a, b) => cmpNome(cliente(a.clienteId), cliente(b.clienteId)));
+  const lista = (arr, vazio) => arr.length ? arr.map((l) => { const c = cliente(l.clienteId); return `<div class="row" data-go="#/cliente/${c.id}"><div class="main"><div class="name">${esc(c.nome)}</div><div class="small">vence ${Core.fmtData(l.vencimento)} · ${subStatus(l)}</div></div><div class="val">${Core.brl(l.valor)}</div></div>`; }).join('') : `<div class="empty">${vazio}</div>`;
+  const pct = (x) => (x * 100).toFixed(1).replace('.', ',') + '%';
+  return `<div class="page-head"><div><h1>Relatório mensal</h1><div class="sub print-only">Gerado em ${Core.fmtData(Core.hojeISO())}</div></div>
+    <div class="head-actions">${navMes()}<button class="btn" data-act="csv">⬇ Exportar CSV</button><button class="btn primary" data-act="imprimir">🖨 Imprimir / PDF</button></div></div>
+    <p class="print-only" style="font-size:18px;margin:0 0 10px"><b>${Core.fmtMes(S.mes)}</b></p>
+    <div class="cards">
+      <div class="kpi all"><div class="l">Previsto</div><div class="v">${Core.brl(r.previsto)}</div><div class="n">${r.lancamentos.length - r.qtd['GRÁTIS']} lançamentos${r.qtd['GRÁTIS'] ? ` + ${r.qtd['GRÁTIS']} grátis` : ''}</div></div>
+      <div class="kpi ok"><div class="l">Recebido</div><div class="v">${Core.brl(r.recebido)}</div><div class="n">${pct(r.recebimento)} do previsto</div></div>
+      <div class="kpi open"><div class="l">A receber</div><div class="v">${Core.brl(r.aberto)}</div><div class="n">${plural(r.qtd['EM ABERTO'], 'em aberto', 'em aberto')}</div></div>
+      <div class="kpi late"><div class="l">Inadimplência</div><div class="v">${pct(r.inadimplencia)}</div><div class="n">${Core.brl(r.vencido)} · ${plural(r.qtd.VENCIDO, 'vencido', 'vencidos')}</div></div></div>
+    <section class="panel danger"><div class="panel-h"><h2>Devedores (vencidos)</h2><span class="meta">${Core.brl(r.vencido)}</span></div>${lista(grupo('VENCIDO'), 'Nenhum vencido neste mês. 🎉')}</section>
+    <section class="panel warn"><div class="panel-h"><h2>A vencer</h2><span class="meta">${Core.brl(r.aberto)}</span></div>${lista(grupo('EM ABERTO'), 'Nada em aberto.')}</section>
+    <section class="panel good"><div class="panel-h"><h2>Recebidos</h2><span class="meta">${Core.brl(r.recebido)}</span></div>${lista(grupo('PAGO'), 'Nenhum pagamento neste mês ainda.')}</section>
+    ${r.qtd['GRÁTIS'] ? `<section class="panel"><div class="panel-h"><h2>Grátis</h2><span class="meta">${r.qtd['GRÁTIS']}</span></div>${lista(grupo('GRÁTIS'), '')}</section>` : ''}`;
+}
+function baixar(nome, conteudo, tipo) {
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([conteudo], { type: tipo })); a.download = nome; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+}
+function exportarCSV() {
+  const r = Core.resumoMes(S.lancamentos.filter((l) => cliente(l.clienteId)), S.mes);
+  const linhas = [['Cliente', 'Telefone', 'Referência', 'Vencimento', 'Valor', 'Status', 'Forma', 'Data do pagamento', 'Observação']]
+    .concat(r.lancamentos.sort((a, b) => cmpNome(cliente(a.clienteId), cliente(b.clienteId))).map((l) => { const c = cliente(l.clienteId); return [c.nome, c.telefone, Core.fmtMes(l.referencia), Core.fmtData(l.vencimento), String(l.valor).replace('.', ','), l.status, l.forma, Core.fmtData(l.dataPagamento), l.obs]; }));
+  baixar(`relatorio-${S.mes}.csv`, Core.csv(linhas), 'text/csv;charset=utf-8');
+}
+
+/* ---------- AJUSTES ---------- */
+function viewConfig() {
+  const u = Store.usuario();
+  return `<div class="page-head"><h1>Ajustes</h1></div>
+    <section class="panel"><div class="panel-h"><h2>Mensagem de cobrança padrão</h2></div><div class="panel-b">
+      <p class="hint" style="margin:0 0 6px">Clique para inserir um campo automático no texto:</p>
+      <div class="vars" id="vars">${['primeiro_nome', 'nome', 'valor', 'vencimento', 'mes', 'qtd'].map((v) => `<button type="button" data-v="${v}">{${v}}</button>`).join('')}</div>
+      <textarea id="cfgMsg" rows="5">${esc(S.config.mensagemCobranca)}</textarea>
+      <div class="preview" id="cfgPrev"></div>
+      <div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="salvarMsg">Salvar mensagem</button><button class="btn" data-act="restMsg">Restaurar texto original</button></div></div></section>
+    <section class="panel"><div class="panel-h"><h2>Alertas</h2></div><div class="panel-b"><label style="max-width:260px">Avisar vencimentos com até quantos dias?<input id="cfgDias" type="number" min="0" max="30" inputmode="numeric" value="${esc(S.config.diasAlerta)}"></label>
+      <div style="margin-top:12px"><button class="btn primary" data-act="salvarDias">Salvar</button></div></div></section>
+    <section class="panel"><div class="panel-h"><h2>Conta e dados</h2></div><div class="panel-b">
+      <p style="margin:0 0 12px"><b>${esc(u.nome)}</b><br><span class="hint">${esc(u.email || '')}</span></p>
+      <div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn" data-act="atualizar">↻ Atualizar dados agora</button><button class="btn" data-act="backup">⬇ Baixar backup (JSON)</button>${Store.planilhaUrl && Store.planilhaUrl() ? `<a class="btn" href="${esc(Store.planilhaUrl())}" target="_blank" rel="noopener">📄 Abrir a planilha</a>` : ''}
+      <button class="btn danger" data-act="sair">${Store.mode === 'demo' ? 'Restaurar dados de demonstração' : 'Sair da conta'}</button></div>
+      ${Store.mode === 'demo' ? '<p class="hint" style="margin:12px 0 0">Você está no <b>modo demonstração</b>: os dados ficam só neste aparelho. Depois da configuração do Google, o app usa a planilha de verdade.</p>' : ''}</div></section>`;
+}
+function bindConfig() {
+  const ta = $('#cfgMsg'); if (!ta) return;
+  const ex = S.clientes.find((c) => c.ativo) || S.clientes[0];
+  const prev = () => { const v = ex ? Core.varsCobranca(ex, [{ valor: ex.valor, vencimento: Core.vencimentoDoMes(Core.mesAtual(), ex.diaVencimento), referencia: Core.mesAtual() }]) : {}; $('#cfgPrev').textContent = Core.renderTemplate(ta.value, v); };
+  ta.oninput = prev; prev();
+  $('#vars').onclick = (e) => { const b = e.target.closest('button[data-v]'); if (!b) return; const t = `{${b.dataset.v}}`, i = ta.selectionStart ?? ta.value.length;
+    ta.value = ta.value.slice(0, i) + t + ta.value.slice(ta.selectionEnd ?? i); ta.focus(); ta.selectionStart = ta.selectionEnd = i + t.length; prev(); };
+}
+
+/* ---------- eventos globais ---------- */
+document.addEventListener('click', async (e) => {
+  const b = e.target.closest('[data-act]');
+  if (!b) { const r = e.target.closest('[data-go]'); if (r && !e.target.closest('a,button')) location.hash = r.dataset.go; return; }
+  const a = b.dataset.act, d = b.dataset;
+  if (a === 'pagar') return marcarPago(d.l);
+  if (a === 'cobrar') return abrirCobranca(d.c, d.l);
+  if (a === 'gerar') return abrirGerar();
+  if (a === 'mes') { S.mes = Core.addMeses(S.mes, +d.d); return render(); }
+  if (a === 'novoCliente') return abrirCliente(null);
+  if (a === 'editarCliente') return abrirCliente(cliente(d.c));
+  if (a === 'novoLanc') return abrirLancamento(null, d.c);
+  if (a === 'editarLanc') return abrirLancamento(lanc(d.l));
+  if (a === 'delLanc') return excluirLancamento(d.l);
+  if (a === 'filtro') { S.cliFiltro = d.f; return listaClientes(); }
+  if (a === 'verAtraso') { S.cliFiltro = 'atraso'; return; }
+  if (a === 'imprimir') return window.print();
+  if (a === 'csv') return exportarCSV();
+  if (a === 'salvarObs') { const c = cliente(d.c); const s = await run(() => Store.salvarCliente({ ...c, observacao: $('#obsCli').value.trim() }), 'Observação salva'); if (s) Object.assign(c, s); return; }
+  if (a === 'salvarMsg') { const cfg = await run(() => Store.salvarConfig({ ...S.config, mensagemCobranca: $('#cfgMsg').value }), 'Mensagem salva'); if (cfg) S.config = cfg; return; }
+  if (a === 'restMsg') { $('#cfgMsg').value = MSG_PADRAO; $('#cfgMsg').dispatchEvent(new Event('input')); return; }
+  if (a === 'salvarDias') { const n = Math.min(30, Math.max(0, parseInt($('#cfgDias').value, 10) || 0)); const cfg = await run(() => Store.salvarConfig({ ...S.config, diasAlerta: n }), 'Salvo'); if (cfg) S.config = cfg; return; }
+  if (a === 'atualizar') return recarregar(false);
+  if (a === 'backup') return baixar(`backup-clientes-${Core.hojeISO()}.json`, JSON.stringify({ clientes: S.clientes, lancamentos: S.lancamentos, config: S.config }, null, 2), 'application/json');
+  if (a === 'sair') {
+    if (!confirm(Store.mode === 'demo' ? 'Restaurar os dados de demonstração? Suas alterações de teste serão perdidas.' : 'Sair da conta?')) return;
+    await run(() => Store.sair()); S.carregado = false; location.hash = '#/'; return init();
+  }
+});
+document.addEventListener('change', async (e) => {
+  if (e.target.id !== 'impArq' || !e.target.files[0]) return;
+  let dados;
+  try { dados = JSON.parse(await e.target.files[0].text()); } catch { dados = null; }
+  e.target.value = '';
+  if (!dados || !Array.isArray(dados.clientes) || !Array.isArray(dados.lancamentos)) return toast('Esse arquivo não tem dados de clientes válidos.', { err: true });
+  if (!confirm(`Copiar ${dados.clientes.length} clientes e ${dados.lancamentos.length} lançamentos para a planilha do Google?`)) return;
+  toast('Copiando… não feche o app.');
+  const ok = await run(async () => { await Store.importar(dados); return true; }, 'Dados copiados para a planilha');
+  if (ok) recarregar(true);
+});
+document.addEventListener('input', (e) => { if (e.target.id === 'busca') { S.cliBusca = e.target.value; listaClientes(); } });
+// ao voltar para o app (principalmente no celular) e a cada 5 min, busca dados novos
+document.addEventListener('visibilitychange', () => { if (!document.hidden && S.carregado && !$('dialog[open]')) recarregar(true); });
+setInterval(() => { if (!document.hidden && S.carregado && !$('dialog[open]')) recarregar(true); }, 300000);
+
+async function init() {
+  render();
+  await run(() => Store.init());
+  await recarregar(true);
+}
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(() => {});
+init();
