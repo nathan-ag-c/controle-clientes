@@ -1,19 +1,15 @@
-/* Login com a conta Google.
- *  - No computador (.exe): quem faz o login é o main.js (abre o navegador do Windows e guarda
- *    o acesso de forma criptografada). Aqui só conversamos com ele via window.desktopAuth.
- *  - No celular/navegador: redireciona para a página do Google e volta com um token de 1 hora.
- *    Quando o token vence, o app tenta renovar sozinho na próxima vez que carregar os dados.
- * Interface: Auth.modo ('desktop' | 'web' | null = demonstração), Auth.garantir(), Auth.request(),
+/* Login com a conta Google (no PC e no celular, pelo navegador).
+ * Redireciona para a página do Google e volta com um token de 1 hora. Quando o token vence,
+ * o app tenta renovar sozinho na próxima vez que carregar os dados.
+ * Permissão pedida: drive.file = só os arquivos que o próprio app cria (a planilha de cada pessoa).
+ * Interface: Auth.modo ('web' | null = demonstração), Auth.garantir(), Auth.request(),
  *            Auth.usuario(), Auth.sair(), Auth.tela() */
 (function () {
   'use strict';
   const CFG = window.APP_CONFIG || {};
-  const SCOPES = 'openid email profile https://www.googleapis.com/auth/spreadsheets';
-  const desk = window.desktopAuth;
+  const SCOPES = 'openid email profile https://www.googleapis.com/auth/drive.file';
   const forcarDemo = /[?&]demo\b/.test(location.search);
-  const modo = forcarDemo ? null
-    : desk ? (CFG.desktopClientId ? 'desktop' : null)
-    : (CFG.webClientId && /^https?:$/.test(location.protocol) ? 'web' : null);
+  const modo = !forcarDemo && CFG.webClientId && /^https?:$/.test(location.protocol) ? 'web' : null;
 
   const mem = {};
   const LS = {
@@ -70,13 +66,13 @@
       else erroRetorno = q.get('error') === 'access_denied' ? 'Você cancelou o login ou não deu permissão.' : 'O Google recusou o login (' + q.get('error') + ').';
       return;
     }
-    if (!(q.get('scope') || '').includes('spreadsheets')) {
-      erroRetorno = 'Na tela do Google, marque a permissão de ver e editar planilhas. Sem ela o app não funciona.';
+    if (!(q.get('scope') || '').includes('drive.file')) {
+      erroRetorno = 'Na tela do Google, marque a permissão de acessar os arquivos usados por este app. Sem ela o app não funciona.';
       return;
     }
     sess = { token: q.get('access_token'), exp: Date.now() + (+q.get('expires_in') || 3600) * 1000,
       email: sess && sess.email, nome: sess && sess.nome, precisaPerfil: true };
-    LS.set(K_SESS, JSON.stringify(sess)); LS.del(K_TENT);
+    LS.set(K_SESS, JSON.stringify(sess)); // K_TENT fica: evita repetir a renovação automática em menos de 2 min
   })();
 
   async function perfilWeb() {
@@ -102,21 +98,6 @@
 
     /* Garante que há login. No navegador, se o token venceu, tenta renovar sem perguntar nada. */
     async garantir() {
-      if (modo === 'desktop') {
-        const st = await desk.status();
-        if (st.logado) { Auth._u = st; return; }
-        return new Promise((resolve) => {
-          const mostrar = (erro) => tela({ titulo: 'Controle de Clientes', texto: 'Entre com a sua conta Google para abrir a planilha de clientes.',
-            erro, botao: 'Entrar com Google', onClick: entrar });
-          async function entrar() {
-            tela({ titulo: 'Continue no navegador', texto: 'Abrimos a página de login do Google no seu navegador. Escolha a conta, permita o acesso e depois volte para cá.',
-              botao2: 'Cancelar', onClick2: () => { desk.cancelar(); mostrar(); } });
-            const r = await desk.login();
-            if (r.logado) { Auth._u = r; tela(null); resolve(); } else if (r.erro) mostrar(r.erro);
-          }
-          mostrar();
-        });
-      }
       if (tokenValido()) { await perfilWeb(); return; }
       const ult = +LS.get(K_TENT) || 0;
       if (sess && sess.email && !silenciosoFalhou && !erroRetorno && Date.now() - ult > 120000) {
@@ -128,12 +109,6 @@
 
     /* Chamada à API do Google. Devolve { status, data }. */
     async request(method, url, body) {
-      if (modo === 'desktop') {
-        const r = await desk.request(method, url, body === undefined ? null : JSON.stringify(body));
-        if (r.precisaLogin) { Auth.garantir().then(() => location.reload()); throw new Error('Sua sessão do Google terminou. Entre de novo.'); }
-        if (r.erroRede) throw new Error('Sem conexão com a internet.');
-        return r;
-      }
       if (!tokenValido()) { sessaoVenceu(); throw new Error('Seu acesso ao Google venceu (acontece a cada 1 hora no navegador). Nada foi salvo nessa última ação.'); }
       let r;
       try {
@@ -146,12 +121,11 @@
     },
 
     usuario() {
-      const u = modo === 'desktop' ? Auth._u : sess;
+      const u = sess;
       return u && u.email ? { nome: u.nome || u.email, email: u.email } : { nome: 'Conta Google', email: '' };
     },
 
     async sair() {
-      if (modo === 'desktop') { await desk.logout(); Auth._u = null; return; }
       if (sess && sess.token) fetch('https://oauth2.googleapis.com/revoke?token=' + encodeURIComponent(sess.token), { method: 'POST' }).catch(() => {});
       sess = null; LS.del(K_SESS); LS.del(K_TENT);
     }

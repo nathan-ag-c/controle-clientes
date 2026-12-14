@@ -14,7 +14,8 @@ const server = http.createServer((req, res) => {
 });
 
 /* ---------- Google Sheets falso ---------- */
-const G = { sheets: { Planilha1: [] }, ids: { Planilha1: 0 }, proibido: false, chamadas: 0 };
+const G = { sheets: null, ids: null, planilhas: {}, conta: 'amigo@gmail.com', proibido: false, chamadas: 0, criadas: 0 };
+const donoDoToken = (auth) => (/^Bearer tok-([^-]+@[^-]+)-/.exec(auth || '') || [])[1];
 const colNum = (l) => l.split('').reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
 function parse(r) {
   r = decodeURIComponent(r); const [aba, ref] = r.split('!'); const g = G.sheets[aba];
@@ -38,8 +39,22 @@ function escrever(r, values) {
   const p = parse(r), g = G.sheets[p.aba];
   values.forEach((row, i) => { const ri = p.r0 + i; g[ri] = g[ri] || []; row.forEach((x, j) => { g[ri][p.c0 + j] = x; }); });
 }
-function apiSheets(method, url, body) {
+function apiSheets(method, url, body, auth) {
   G.chamadas++;
+  const dono = donoDoToken(auth);
+  if (url.startsWith('https://www.googleapis.com/drive/v3/files')) { // só arquivos criados pelo app, desta conta
+    const q = new URL(url).searchParams.get('q'); assert.ok(q.includes("name='Controle de Clientes'"));
+    return [200, { files: Object.entries(G.planilhas).filter(([, p]) => p.dono === dono && !p.lixo).map(([id]) => ({ id, name: 'Controle de Clientes' })) }];
+  }
+  if (method === 'POST' && /\/v4\/spreadsheets$/.test(new URL(url).pathname)) {
+    const id = 'PLAN_' + (++G.criadas) + '_abcdefghijklmnopqrstuvwxyz'; const p = { dono, sheets: {}, ids: {} };
+    body.sheets.forEach((s2, i) => { p.sheets[s2.properties.title] = []; p.ids[s2.properties.title] = i * 10 + 1; });
+    G.planilhas[id] = p; return [200, { spreadsheetId: id }];
+  }
+  const pid = /\/v4\/spreadsheets\/([^/:?]+)/.exec(new URL(url).pathname)[1]; const P = G.planilhas[pid];
+  if (!P || P.lixo) return [404, { error: { message: 'Requested entity was not found.' } }];
+  if (P.dono !== dono) return [403, { error: { message: 'The caller does not have permission' } }];
+  G.sheets = P.sheets; G.ids = P.ids;
   if (G.expirar) return [401, { error: { message: 'expired' } }];
   if (G.proibido) return [403, { error: { message: 'The caller does not have permission' } }];
   const u = new URL(url); const rest = decodeURIComponent(u.pathname.replace(/^\/v4\/spreadsheets\/[^/:]+/, ''));
@@ -69,22 +84,25 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   const BASE = `http://127.0.0.1:${server.address().port}/app/`;
   const b = await chromium.launch(); const errs = []; let promptsVistos = [];
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await ctx.route('**/config.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.APP_CONFIG={"webClientId":"web-id.apps.googleusercontent.com","desktopClientId":"","desktopClientSecret":"","spreadsheetId":"PLANILHA_TESTE_1234567890"};' }));
-  await ctx.route('https://accounts.google.com/**', (r) => { // "Google" aprova e devolve o token
+  const rotas = []; const rota = (pat, fn) => { rotas.push([pat, fn]); return ctx.route(pat, fn); };
+  await rota('**/config.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.APP_CONFIG={"webClientId":"web-id.apps.googleusercontent.com"};' }));
+  await rota('https://accounts.google.com/**', (r) => { // "Google" aprova e devolve o token
     const q = new URL(r.request().url()).searchParams; promptsVistos.push(q.get('prompt'));
     assert.strictEqual(q.get('redirect_uri'), BASE); assert.strictEqual(q.get('response_type'), 'token');
-    assert.ok(q.get('scope').includes('spreadsheets'));
-    const h = new URLSearchParams({ access_token: 'tok-' + Date.now(), expires_in: '3599', token_type: 'Bearer', state: q.get('state'), scope: q.get('scope') });
+    assert.ok(q.get('scope').includes('drive.file') && !q.get('scope').includes('auth/spreadsheets'));
+    const h = new URLSearchParams({ access_token: 'tok-' + G.conta + '-' + Date.now(), expires_in: '3599', token_type: 'Bearer', state: q.get('state'), scope: q.get('scope') });
     r.fulfill({ status: 302, headers: { location: BASE + '#' + h.toString() } });
   });
-  await ctx.route('https://www.googleapis.com/oauth2/v3/userinfo', (r) => r.fulfill({ contentType: 'application/json', body: JSON.stringify({ email: 'amigo@gmail.com', name: 'Amigo' }) }));
-  await ctx.route('https://oauth2.googleapis.com/revoke**', (r) => r.fulfill({ body: '' }));
-  await ctx.route('https://sheets.googleapis.com/**', (r) => {
+  await rota('https://www.googleapis.com/oauth2/v3/userinfo', (r) => { const e = donoDoToken(r.request().headers().authorization);
+    r.fulfill({ contentType: 'application/json', body: JSON.stringify({ email: e, name: e.split('@')[0].replace(/^./, (c) => c.toUpperCase()) }) }); });
+  await rota('https://oauth2.googleapis.com/revoke**', (r) => r.fulfill({ body: '' }));
+  const google = (r) => {
     const req = r.request(); assert.ok(/^Bearer tok-/.test(req.headers().authorization), 'sem token');
     let body = null; try { body = req.postDataJSON(); } catch { /* */ }
-    const [status, json] = apiSheets(req.method(), req.url(), body);
+    const [status, json] = apiSheets(req.method(), req.url(), body, req.headers().authorization);
     r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
-  });
+  };
+  await rota('https://sheets.googleapis.com/**', google); await rota('https://www.googleapis.com/drive/**', google);
   const p = await ctx.newPage();
   p.on('pageerror', (e) => errs.push(e.message)); p.on('dialog', (d) => d.accept());
   p.on('console', (m) => m.type() === 'error' && !/401|403|404/.test(m.text()) && errs.push(m.text()));
@@ -96,7 +114,9 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   await p.waitForSelector('#view h1'); await p.waitForFunction(() => !document.getElementById('authScreen'));
   assert.ok(!p.url().includes('access_token'), 'token não pode ficar no endereço');
   assert.ok(p.url().endsWith('#/clientes'), 'volta para a tela onde estava: ' + p.url());
-  assert.deepStrictEqual(Object.keys(G.sheets).sort(), ['Clientes', 'Config', 'Lancamentos', 'Planilha1']);
+  assert.strictEqual(Object.keys(G.planilhas).length, 1, 'criou a planilha da conta'); const ID_A = Object.keys(G.planilhas)[0];
+  assert.strictEqual(G.planilhas[ID_A].dono, 'amigo@gmail.com');
+  assert.deepStrictEqual(Object.keys(G.sheets).sort(), ['Clientes', 'Config', 'Lancamentos']);
   assert.strictEqual(cabDe('Clientes')[0], 'id'); assert.ok(cabDe('Lancamentos').includes('cliente'));
 
   // 2) planilha vazia → importar dados da planilha antiga
@@ -160,24 +180,37 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
 
   // 10) conta sem permissão na planilha
   G.proibido = true; await p.goto(BASE + '#/config'); await p.click('[data-act=atualizar]');
-  await p.waitForSelector('#toast.err'); assert.ok((await p.innerText('#toast')).includes('não tem permissão'));
+  await p.waitForSelector('#toast.err'); assert.ok((await p.innerText('#toast')).includes('permissão'));
   G.proibido = false;
 
   // 11) sair
   await p.click('[data-act=sair]'); await p.waitForSelector('#authBtn');
 
-  // 12) mesmo app no modo computador (.exe): login e API passam pelo main.js (aqui simulado)
-  const ctx2 = await b.newContext({ viewport: { width: 1280, height: 820 } });
-  await ctx2.route('**/config.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.APP_CONFIG={"webClientId":"","desktopClientId":"desk","desktopClientSecret":"s","spreadsheetId":"PLANILHA_TESTE_1234567890"};' }));
-  await ctx2.exposeFunction('__api', (m, u, body) => { const [status, data] = apiSheets(m, u, body ? JSON.parse(body) : null); return { status, data }; });
-  await ctx2.addInitScript(() => { let logado = false;
-    window.desktopAuth = { status: async () => logado ? { logado, email: 'pc@gmail.com', nome: 'PC' } : { logado: false },
-      login: async () => { await new Promise((r) => setTimeout(r, 100)); logado = true; return { logado, email: 'pc@gmail.com', nome: 'PC' }; },
-      cancelar: async () => {}, logout: async () => { logado = false; }, request: (m, u, b2) => window.__api(m, u, b2) }; });
-  const d = await ctx2.newPage(); d.on('pageerror', (e) => errs.push(e.message)); d.on('dialog', (x) => x.accept());
-  await d.goto(BASE); await d.click('#authBtn'); await d.waitForSelector('#view h1'); await d.waitForFunction(() => !document.getElementById('authScreen'));
-  await d.click('nav a[data-r=clientes]'); await d.click('.chip:has-text("Todos")'); await d.waitForSelector('#cliLista .row'); assert.strictEqual(await d.locator('#cliLista .row').count(), G.sheets.Clientes.length - 1);
-  if (process.env.SHOTS) await d.screenshot({ path: process.env.SHOTS + '/pc-clientes.png' });
+  // 12) OUTRA pessoa entra no mesmo aparelho: ganha a própria planilha, vazia, sem ver os clientes da primeira
+  G.conta = 'socio@gmail.com';
+  await p.click('#authBtn'); await p.waitForSelector('#view h1'); await p.waitForFunction(() => !document.getElementById('authScreen'));
+  assert.strictEqual(Object.keys(G.planilhas).length, 2); const ID_B = Object.keys(G.planilhas)[1];
+  assert.strictEqual(G.planilhas[ID_B].dono, 'socio@gmail.com');
+  await p.goto(BASE + '#/'); await p.waitForSelector('#impArq', { state: 'attached' }); // planilha vazia
+  await p.click('nav a[data-r=clientes]'); await p.click('.chip:has-text("Todos")');
+  assert.ok((await p.innerText('#cliLista')).includes('Nenhum cliente'), 'não vê os clientes da outra conta');
+  await p.click('[data-act=novoCliente]'); await p.fill('dialog [name=nome]', 'Cliente do Sócio'); await p.fill('dialog [name=valor]', '50');
+  await p.click('dialog button.primary'); await p.waitForSelector('h1:has-text("Cliente do Sócio")');
+  assert.strictEqual(G.planilhas[ID_B].sheets.Clientes.length, 2); assert.strictEqual(G.planilhas[ID_A].sheets.Clientes.length, 76, 'planilha da outra conta intacta');
+
+  // 13) primeira pessoa num APARELHO NOVO (ex.: iPhone): acha a planilha que já existe pelo Drive, não cria outra
+  G.conta = 'amigo@gmail.com';
+  const ctx3 = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+  for (const [pat, fn] of rotas) await ctx3.route(pat, fn);
+  const n = await ctx3.newPage(); n.on('pageerror', (e) => errs.push(e.message)); n.on('dialog', (d) => d.accept());
+  await n.goto(BASE); await n.click('#authBtn'); await n.waitForFunction(() => !document.getElementById('authScreen'));
+  await n.click('nav a[data-r=clientes]'); await n.click('.chip:has-text("Todos")'); await n.waitForSelector('#cliLista .row');
+  assert.strictEqual(await n.locator('#cliLista .row').count(), 75); assert.strictEqual(Object.keys(G.planilhas).length, 2, 'não criou planilha nova');
+
+  // 14) se a pessoa apagar a planilha no Drive, o app cria outra em vez de travar
+  G.planilhas[ID_A].lixo = true;
+  await n.goto('about:blank'); await n.goto(BASE); await n.waitForSelector('#impArq', { state: 'attached' });
+  assert.strictEqual(Object.keys(G.planilhas).length, 3);
 
   await b.close(); server.close();
   assert.deepStrictEqual(errs, [], 'erros no console: ' + errs.join(' | '));

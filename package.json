@@ -1,38 +1,11 @@
 {
   "name": "controle-clientes",
-  "version": "2.1.0",
-  "description": "Mini CRM de clientes e pagamentos",
-  "main": "main.js",
-  "author": "",
+  "version": "3.0.0",
+  "description": "Mini CRM de clientes e pagamentos (app web para PC e iPhone, dados no Google Sheets)",
   "license": "MIT",
+  "private": true,
   "scripts": {
-    "start": "electron .",
     "test": "node tests/core.test.js",
-    "build:win": "electron-builder --win dir --publish never",
-    "build:win-installer": "electron-builder --win nsis --publish never"
-  },
-  "build": {
-    "appId": "br.com.controleclientes",
-    "productName": "Controle de Clientes",
-    "files": [
-      "main.js",
-      "preload.js",
-      "web/**/*"
-    ],
-    "win": {
-      "target": "nsis",
-      "icon": "web/icons/icon-512.png",
-      "artifactName": "Controle-de-Clientes-Setup-${version}.${ext}"
-    },
-    "nsis": {
-      "oneClick": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "shortcutName": "Controle de Clientes"
-    }
-  },
-  "devDependencies": {
-    "electron": "^45.7.0",
-    "electron-builder": "^26.18.0"
+    "test:telas": "node tests/ui.test.js && node tests/sheets.test.js"
   }
 }

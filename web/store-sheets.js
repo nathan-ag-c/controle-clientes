@@ -1,4 +1,6 @@
 /* Camada de dados no GOOGLE SHEETS (API v4). Mesma interface de store-demo.js.
+ * Cada pessoa tem a SUA planilha: no primeiro acesso o app cria "Controle de Clientes" no Google
+ * Drive da conta que entrou; nos outros aparelhos ele encontra essa mesma planilha pelo Drive.
  * Abas: Clientes, Lancamentos, Config (criadas automaticamente se faltarem).
  * Cada linha tem um "id". Antes de alterar/excluir, o app relê a coluna de ids para achar a
  * linha certa, mesmo que outra pessoa tenha incluído ou apagado linhas nesse meio tempo.
@@ -26,8 +28,8 @@
     const r = await Auth.request(method, base() + caminho, body);
     if (r.status >= 200 && r.status < 300) return r.data || {};
     const msg = (r.data && r.data.error && r.data.error.message) || '';
-    if (r.status === 403) throw new Error(`A conta ${Auth.usuario().email} não tem permissão de editar a planilha. Peça para compartilharem a planilha com ela como "Editor".`);
-    if (r.status === 404) throw new Error('Planilha não encontrada. Confira o link/ID da planilha.');
+    if (r.status === 403) throw new Error(`A conta ${Auth.usuario().email} não tem permissão nessa planilha.`);
+    if (r.status === 404) throw new Error('Planilha não encontrada.');
     if (r.status === 429) throw new Error('O Google pediu para esperar um pouco (muitos acessos). Tente de novo em 1 minuto.');
     throw new Error('Erro do Google (' + r.status + ')' + (msg ? ': ' + msg : ''));
   }
@@ -101,14 +103,26 @@
     ids.forEach((id) => delete brutos[aba][id]);
   }
 
-  /* ---------- qual planilha ---------- */
-  function extrairId(txt) { const m = /\/d\/([a-zA-Z0-9_-]{20,})/.exec(txt) || /^([a-zA-Z0-9_-]{20,})$/.exec(txt.trim()); return m ? m[1] : ''; }
-  function pedirPlanilha(erro) {
-    return new Promise((resolve) => Auth.tela({
-      titulo: 'Qual é a planilha?', texto: 'Cole aqui o link da planilha do Google que guarda os clientes (é só fazer isso uma vez neste aparelho).',
-      campo: 'https://docs.google.com/spreadsheets/d/…', erro, botao: 'Continuar',
-      onClick: (v) => { const id = extrairId(v); if (!id) return pedirPlanilha('Esse link não parece ser de uma planilha do Google.').then(resolve); Auth.LS.set(K_PLAN, id); resolve(id); }
-    }));
+  /* ---------- qual planilha: a de cada conta ---------- */
+  const NOME = 'Controle de Clientes';
+  const chavePlan = () => K_PLAN + ':' + (Auth.usuario().email || '?');
+  async function acharOuCriarPlanilha() {
+    const salvo = Auth.LS.get(chavePlan());
+    if (salvo) return salvo;
+    // procura no Drive (só enxerga arquivos criados por este app)
+    const q = encodeURIComponent(`name='${NOME}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`);
+    const r = await Auth.request('GET', `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime&fields=files(id,name)&spaces=drive`);
+    if (r.status >= 300) throw new Error('Não consegui procurar sua planilha no Google Drive (' + r.status + ').');
+    let id = r.data && r.data.files && r.data.files[0] && r.data.files[0].id;
+    if (!id) {
+      const c = await Auth.request('POST', 'https://sheets.googleapis.com/v4/spreadsheets', {
+        properties: { title: NOME, locale: 'pt_BR', timeZone: 'America/Sao_Paulo' },
+        sheets: Object.keys(ABAS).map((title) => ({ properties: { title, gridProperties: { frozenRowCount: 1 } } })) });
+      if (c.status >= 300) throw new Error('Não consegui criar sua planilha no Google Drive (' + c.status + ').');
+      id = c.data.spreadsheetId;
+    }
+    Auth.LS.set(chavePlan(), id);
+    return id;
   }
 
   /* ---------- preparar abas e cabeçalhos ---------- */
@@ -134,11 +148,11 @@
   let pronto = null;
   async function iniciar() {
     await Auth.garantir();
-    planilhaId = window.APP_CONFIG.spreadsheetId || Auth.LS.get(K_PLAN) || await pedirPlanilha();
+    planilhaId = await acharOuCriarPlanilha();
     try { await prepararAbas(); }
-    catch (e) {
-      if (!window.APP_CONFIG.spreadsheetId && /não encontrada|permissão/.test(e.message)) { Auth.LS.del(K_PLAN); planilhaId = await pedirPlanilha(e.message); return iniciar(); }
-      throw e;
+    catch (e) { // planilha apagada ou sem acesso: esquece e procura/cria de novo
+      if (/não encontrada|permissão/.test(e.message) && Auth.LS.get(chavePlan())) { Auth.LS.del(chavePlan()); planilhaId = await acharOuCriarPlanilha(); await prepararAbas(); }
+      else throw e;
     }
     Auth.tela(null);
   }
@@ -148,7 +162,7 @@
     mode: 'sheets',
     init: pronta,
     usuario: () => Auth.usuario(),
-    async sair() { await Auth.sair(); pronto = null; brutos = { Clientes: {}, Lancamentos: {} }; },
+    async sair() { await Auth.sair(); pronto = null; planilhaId = ''; brutos = { Clientes: {}, Lancamentos: {} }; },
     planilhaUrl: () => planilhaId ? 'https://docs.google.com/spreadsheets/d/' + planilhaId + '/edit' : '',
 
     async carregar() {
