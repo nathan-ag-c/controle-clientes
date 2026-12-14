@@ -113,8 +113,15 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   p.on('pageerror', (e) => errs.push(e.message)); p.on('dialog', (d) => d.accept());
   p.on('console', (m) => m.type() === 'error' && !/401|403|404/.test(m.text()) && errs.push(m.text()));
 
+  // 0) sessão salva de versão antiga (sem drive.file) é descartada: tenta renovar em vez de usar
+  await p.goto(BASE + '#/clientes'); promptsVistos = [];
+  await p.evaluate(() => { localStorage.mc_auth = JSON.stringify({ token: 'tok-velho', exp: Date.now() + 3000000, email: 'amigo@gmail.com', nome: 'Amigo' }); });
+  await p.goto('about:blank'); await p.goto(BASE + '#/clientes'); await p.waitForSelector('#view h1');
+  assert.deepStrictEqual(promptsVistos, ['none'], 'renovou o login por causa da permissão antiga');
+  await p.evaluate(() => localStorage.clear()); G.planilhas = {}; G.criadas = 0;
+
   // 1) primeira vez: tela de login → Google → volta logado
-  await p.goto(BASE + '#/clientes');
+  await p.goto('about:blank'); await p.goto(BASE + '#/clientes');
   await p.waitForSelector('#authBtn'); if (process.env.SHOTS) await p.screenshot({ path: process.env.SHOTS + '/login-iphone.png' }); assert.ok((await p.innerText('.auth-card')).includes('Entrar com Google'));
   await p.click('#authBtn');
   await p.waitForSelector('#view h1'); await p.waitForFunction(() => !document.getElementById('authScreen'));

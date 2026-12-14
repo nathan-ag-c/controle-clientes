@@ -41,7 +41,8 @@
   let sess = ler(K_SESS); // { token, exp, email, nome }
   let erroRetorno = '', silenciosoFalhou = false;
   const redirectUri = () => location.origin + location.pathname.replace(/index\.html$/, '');
-  const tokenValido = () => sess && sess.token && sess.exp - 60000 > Date.now();
+  // sessão de versão antiga (sem a permissão drive.file) não serve: pede login de novo
+  const tokenValido = () => sess && sess.token && sess.exp - 60000 > Date.now() && /drive\.file/.test(sess.scope || '');
 
   function irParaGoogle(silencioso) {
     const state = Core.novoId();
@@ -70,7 +71,7 @@
       erroRetorno = 'Na tela do Google, marque a permissão de acessar os arquivos usados por este app. Sem ela o app não funciona.';
       return;
     }
-    sess = { token: q.get('access_token'), exp: Date.now() + (+q.get('expires_in') || 3600) * 1000,
+    sess = { token: q.get('access_token'), exp: Date.now() + (+q.get('expires_in') || 3600) * 1000, scope: q.get('scope') || '',
       email: sess && sess.email, nome: sess && sess.nome, precisaPerfil: true };
     LS.set(K_SESS, JSON.stringify(sess)); // K_TENT fica: evita repetir a renovação automática em menos de 2 min
   })();
