@@ -14,7 +14,7 @@ const server = http.createServer((req, res) => {
 });
 
 /* ---------- Google Sheets falso ---------- */
-const G = { sheets: null, ids: null, planilhas: {}, conta: 'amigo@gmail.com', proibido: false, chamadas: 0, criadas: 0 };
+const G = { cfg: { webClientId: 'web-id.apps.googleusercontent.com' }, sheets: null, ids: null, planilhas: {}, conta: 'amigo@gmail.com', proibido: false, chamadas: 0, criadas: 0 };
 const donoDoToken = (auth) => (/^Bearer tok-([^-]+@[^-]+)-/.exec(auth || '') || [])[1];
 const colNum = (l) => l.split('').reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
 function parse(r) {
@@ -23,6 +23,7 @@ function parse(r) {
   if (!ref) return { aba, r0: 0, r1: Infinity, c0: 0, c1: Infinity };
   let m;
   if ((m = /^(\d+):(\d+)$/.exec(ref))) return { aba, r0: m[1] - 1, r1: m[2] - 1, c0: 0, c1: Infinity };
+  if ((m = /^([A-Z]+)(\d+):([A-Z]+)$/.exec(ref))) return { aba, r0: m[2] - 1, r1: Infinity, c0: colNum(m[1]) - 1, c1: colNum(m[3]) - 1 };
   if ((m = /^([A-Z]+):([A-Z]+)$/.exec(ref))) return { aba, r0: 0, r1: Infinity, c0: colNum(m[1]) - 1, c1: colNum(m[2]) - 1 };
   if ((m = /^([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/.exec(ref))) return { aba, r0: m[2] - 1, r1: (m[4] || m[2]) - 1, c0: colNum(m[1]) - 1, c1: colNum(m[3] || m[1]) - 1 };
   throw new Error('range ' + r);
@@ -53,7 +54,9 @@ function apiSheets(method, url, body, auth) {
   }
   const pid = /\/v4\/spreadsheets\/([^/:?]+)/.exec(new URL(url).pathname)[1]; const P = G.planilhas[pid];
   if (!P || P.lixo) return [404, { error: { message: 'Requested entity was not found.' } }];
-  if (P.dono !== dono) return [403, { error: { message: 'The caller does not have permission' } }];
+  const comChave = new URL(url).searchParams.get('key');
+  if (comChave) { assert.ok(!auth, 'leitura pública vai sem token'); if (!(P.publica && method === 'GET' && comChave === 'KEY')) return [403, { error: { message: 'no' } }]; }
+  else if (P.dono !== dono) return [403, { error: { message: 'The caller does not have permission' } }];
   G.sheets = P.sheets; G.ids = P.ids;
   if (G.expirar) return [401, { error: { message: 'expired' } }];
   if (G.proibido) return [403, { error: { message: 'The caller does not have permission' } }];
@@ -71,6 +74,9 @@ function apiSheets(method, url, body, auth) {
   if (method === 'POST' && rest === '/values:batchUpdate') { body.data.forEach((d) => escrever(d.range, d.values)); return [200, {}]; }
   let m;
   if (method === 'POST' && (m = /^\/values\/(.+):append$/.exec(rest))) { const aba = m[1].split('!')[0]; const g = G.sheets[aba]; body.values.forEach((row) => g.push(row.slice())); return [200, {}]; }
+  if (method === 'POST' && (m = /^\/values\/(.+):clear$/.exec(rest))) { const pr = parse(m[1]); const g = G.sheets[pr.aba];
+    for (let i = pr.r0; i < Math.min(g.length, pr.r1 + 1); i++) if (g[i]) for (let j = pr.c0; j <= Math.min(pr.c1, (g[i].length || 1) - 1); j++) g[i][j] = '';
+    return [200, {}]; }
   if (method === 'PUT' && (m = /^\/values\/(.+)$/.exec(rest))) { escrever(m[1], body.values); return [200, {}]; }
   if (method === 'GET' && (m = /^\/values\/(.+)$/.exec(rest))) return [200, ler(m[1], u.searchParams.get('majorDimension') === 'COLUMNS')];
   return [400, { error: { message: 'não simulado: ' + method + ' ' + rest } }];
@@ -85,7 +91,7 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   const b = await chromium.launch(); const errs = []; let promptsVistos = [];
   const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const rotas = []; const rota = (pat, fn) => { rotas.push([pat, fn]); return ctx.route(pat, fn); };
-  await rota('**/config.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.APP_CONFIG={"webClientId":"web-id.apps.googleusercontent.com"};' }));
+  await rota('**/config.js', (r) => r.fulfill({ contentType: 'text/javascript', body: 'window.APP_CONFIG=' + JSON.stringify(G.cfg) + ';' }));
   await rota('https://accounts.google.com/**', (r) => { // "Google" aprova e devolve o token
     const q = new URL(r.request().url()).searchParams; promptsVistos.push(q.get('prompt'));
     assert.strictEqual(q.get('redirect_uri'), BASE); assert.strictEqual(q.get('response_type'), 'token');
@@ -97,7 +103,7 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
     r.fulfill({ contentType: 'application/json', body: JSON.stringify({ email: e, name: e.split('@')[0].replace(/^./, (c) => c.toUpperCase()) }) }); });
   await rota('https://oauth2.googleapis.com/revoke**', (r) => r.fulfill({ body: '' }));
   const google = (r) => {
-    const req = r.request(); assert.ok(/^Bearer tok-/.test(req.headers().authorization), 'sem token');
+    const req = r.request(); assert.ok(/^Bearer tok-/.test(req.headers().authorization) || new URL(req.url()).searchParams.get('key'), 'sem token');
     let body = null; try { body = req.postDataJSON(); } catch { /* */ }
     const [status, json] = apiSheets(req.method(), req.url(), body, req.headers().authorization);
     r.fulfill({ status, contentType: 'application/json', body: JSON.stringify(json) });
@@ -211,6 +217,46 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   G.planilhas[ID_A].lixo = true;
   await n.goto('about:blank'); await n.goto(BASE); await n.waitForSelector('#impArq', { state: 'attached' });
   assert.strictEqual(Object.keys(G.planilhas).length, 3);
+
+  // ===== CONTROLE DE ACESSO =====
+  G.cfg = { webClientId: 'web-id.apps.googleusercontent.com', admins: ['amigo@gmail.com'], apiKey: 'KEY', acessosId: '' };
+  async function pagina(conta) {
+    const c = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+    for (const [pat, fn] of rotas) await c.route(pat, fn);
+    const pg = await c.newPage(); pg.on('pageerror', (e) => errs.push(e.message)); pg.on('dialog', (d) => d.accept());
+    G.conta = conta; await pg.goto(BASE); await pg.click('#authBtn'); return pg;
+  }
+  // A1) sem lista pública: só a administradora entra
+  const s1 = await pagina('socio@gmail.com');
+  await s1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
+  assert.ok((await s1.innerText('#authScreen')).includes('socio@gmail.com'));
+  // A2) administradora vê "Acessos", cria a lista pública e libera o sócio
+  const ad = await pagina('amigo@gmail.com'); await ad.waitForFunction(() => !document.getElementById('authScreen'));
+  await ad.waitForSelector('#navAcessos:visible', { timeout: 8000 });
+  await ad.click('#navAcessos'); await ad.click('[data-act=acCriarLista]'); await ad.waitForSelector('.codigo');
+  const idLista = (await ad.innerText('.codigo')).trim(); assert.ok(G.planilhas[idLista]);
+  G.planilhas[idLista].publica = true; G.cfg.acessosId = idLista; // = compartilhar "qualquer pessoa com o link" + variável ACESSOS_ID
+  await ad.reload(); await ad.waitForSelector('#fAc');
+  assert.strictEqual(await ad.locator('[data-act=acCriarLista]').count(), 0);
+  await ad.fill('#fAc [name=nome]', 'Sócio'); await ad.fill('#fAc [name=email]', ' Socio@Gmail.com '); await ad.click('#fAc button');
+  await ad.waitForSelector('#acLista :text("socio@gmail.com")'); if (process.env.SHOTS) await ad.screenshot({ path: process.env.SHOTS + '/acessos.png', fullPage: true });
+  const hashSocio = await ad.evaluate(() => Acessos.hash('socio@gmail.com'));
+  assert.deepStrictEqual(G.planilhas[idLista].sheets.lista.filter((r) => r && r[0]).map((r) => r[0]), [hashSocio]);
+  assert.ok(!JSON.stringify(G.planilhas[idLista].sheets).includes('socio@'), 'lista pública não tem e-mail');
+  const adminPlan = Object.keys(G.planilhas).find((k) => G.planilhas[k].dono === 'amigo@gmail.com' && G.planilhas[k].sheets.Acessos);
+  assert.ok(adminPlan && G.planilhas[adminPlan].sheets.Acessos[1][0] === 'socio@gmail.com', 'e-mails ficam na planilha privada da administradora');
+  await ad.fill('#fAc [name=email]', 'socio@gmail.com'); await ad.click('#fAc button'); await ad.waitForSelector('#toast.err:has-text("já tem acesso")');
+  // A3) sócio agora entra e vê só os próprios clientes
+  await s1.reload(); await s1.click('#authBtn').catch(() => {}); await s1.waitForFunction(() => !document.getElementById('authScreen'), null, { timeout: 10000 });
+  await s1.click('nav a[data-r=clientes]'); await s1.click('.chip:has-text("Todos")'); await s1.waitForSelector('#cliLista .row');
+  assert.ok((await s1.innerText('#cliLista')).includes('Cliente do Sócio'));
+  assert.strictEqual(await s1.locator('#navAcessos:visible').count(), 0, 'sócio não vê a tela Acessos');
+  // A4) estranho é barrado
+  const e1 = await pagina('estranho@gmail.com'); await e1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
+  // A5) administradora retira o acesso do sócio → ele é barrado na próxima conferência
+  await ad.click('[data-act=acDel][data-e="socio@gmail.com"]'); await ad.waitForSelector('#toast:has-text("Acesso retirado")');
+  assert.strictEqual(G.planilhas[idLista].sheets.lista.filter((r) => r && r[0]).length, 0);
+  await s1.reload(); await s1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
 
   await b.close(); server.close();
   assert.deepStrictEqual(errs, [], 'erros no console: ' + errs.join(' | '));

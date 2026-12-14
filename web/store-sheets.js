@@ -145,9 +145,17 @@
     if (upd.length) await api('POST', '/values:batchUpdate', { valueInputOption: 'RAW', data: upd });
   }
 
+  async function abaAcessos() {
+    if (sheetIds.Acessos !== undefined) return;
+    const r = await api('POST', ':batchUpdate', { requests: [{ addSheet: { properties: { title: 'Acessos', gridProperties: { frozenRowCount: 1 } } } }] });
+    sheetIds.Acessos = r.replies[0].addSheet.properties.sheetId;
+    await api('PUT', `/values/${rng('Acessos!A1:C1')}?valueInputOption=RAW`, { values: [['email', 'nome', 'adicionadoEm']] });
+  }
+
   let pronto = null;
   async function iniciar() {
     await Auth.garantir();
+    await Acessos.exigir(); // conta fora da lista de acessos fica bloqueada aqui
     planilhaId = await acharOuCriarPlanilha();
     try { await prepararAbas(); }
     catch (e) { // planilha apagada ou sem acesso: esquece e procura/cria de novo
@@ -167,6 +175,7 @@
 
     async carregar() {
       await Auth.garantir(); await pronta();
+      await Acessos.exigir(); // confere de novo: acesso pode ter sido retirado
       const r = await api('GET', '/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&' + Object.keys(ABAS).map((a) => 'ranges=' + rng(a)).join('&'));
       const out = { clientes: [], lancamentos: [], config: {} };
       Object.keys(ABAS).forEach((a, i) => {
@@ -201,6 +210,20 @@
       const linhas = [['chave', 'valor'], ...Object.entries(cfg).map(([k, v]) => [k, v])];
       await api('PUT', `/values/${rng('Config!A1:B' + linhas.length)}?valueInputOption=RAW`, { values: linhas });
       return clone(cfg);
+    },
+
+    /* ----- administradora: lista de acessos (aba "Acessos" da planilha dela) ----- */
+    async listarAcessos() {
+      await pronta(); await abaAcessos();
+      const r = await api('GET', `/values/${rng('Acessos!A2:C')}`);
+      return (r.values || []).filter((l) => l[0]).map((l) => ({ email: String(l[0]).trim().toLowerCase(), nome: l[1] || '', adicionadoEm: l[2] || '' }));
+    },
+    async salvarAcessos(lista) {
+      await pronta(); await abaAcessos();
+      await api('POST', `/values/${rng('Acessos!A2:C')}:clear`, {});
+      if (lista.length) await api('PUT', `/values/${rng('Acessos!A2:C' + (lista.length + 1))}?valueInputOption=RAW`, { values: lista.map((a) => [a.email, a.nome, a.adicionadoEm]) });
+      await Acessos.publicar(lista.map((a) => a.email));
+      return lista;
     },
 
     /* Copia os dados migrados (seed.js) para a planilha. Só é oferecido com a planilha vazia. */

@@ -7,7 +7,7 @@ const slug = (s) => s.replace(/\s+/g, '-');
 const MSG_PADRAO = 'Olá, {primeiro_nome}! Tudo bem? Passando para lembrar da mensalidade de {mes}, no valor de {valor}, com vencimento em {vencimento}. Qualquer dúvida é só me chamar. Obrigado!';
 
 const S = { clientes: [], lancamentos: [], config: { mensagemCobranca: MSG_PADRAO, diasAlerta: 3 },
-  mes: Core.mesAtual(), cliFiltro: 'ativos', cliBusca: '', syncedAt: null, carregado: false, offline: false };
+  acessos: [], mes: Core.mesAtual(), cliFiltro: 'ativos', cliBusca: '', syncedAt: null, carregado: false, offline: false };
 const cliente = (id) => S.clientes.find((c) => c.id === id);
 const lanc = (id) => S.lancamentos.find((l) => l.id === id);
 
@@ -69,6 +69,7 @@ function atualizarRodape() {
   $('#dot').className = 'dot' + (S.offline ? ' off' : '');
   $('#syncTxt').textContent = S.offline ? 'Sem conexão' : S.syncedAt ? 'Atualizado às ' + S.syncedAt.toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '—';
   const u = Store.usuario(); $('#userInfo').textContent = u.nome;
+  $('#navAcessos').hidden = !souAdmin();
 }
 
 /* ---------- ações ---------- */
@@ -101,10 +102,11 @@ function render() {
   $$('#nav a').forEach((a) => a.classList.toggle('on', a.dataset.r === (rota === 'cliente' ? 'clientes' : rota)));
   const v = $('#view');
   if (!S.carregado) { v.innerHTML = '<div class="loading">Carregando…</div>'; return; }
-  const views = { inicio: viewInicio, clientes: viewClientes, cliente: () => viewFicha(id), relatorio: viewRelatorio, config: viewConfig };
+  const views = { inicio: viewInicio, clientes: viewClientes, cliente: () => viewFicha(id), relatorio: viewRelatorio, config: viewConfig, acessos: viewAcessos };
   v.innerHTML = (views[rota] || viewInicio)();
   if (rota === 'clientes') listaClientes();
   if (rota === 'config') bindConfig();
+  if (rota === 'acessos' && souAdmin()) carregarAcessos();
   window.scrollTo(0, y);
 }
 window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
@@ -363,6 +365,45 @@ function exportarCSV() {
   baixar(`relatorio-${S.mes}.csv`, Core.csv(linhas), 'text/csv;charset=utf-8');
 }
 
+/* ---------- ACESSOS (só a administradora) ---------- */
+const souAdmin = () => Store.mode === 'sheets' && window.Acessos && Acessos.ativo && Acessos.ehAdmin(Store.usuario().email);
+function viewAcessos() {
+  if (!souAdmin()) return `<div class="page-head"><h1>Acessos</h1></div><section class="panel"><div class="panel-b">Só a conta administradora vê esta tela.</div></section>`;
+  const semLista = !Acessos.listaPublicaId();
+  return `<div class="page-head"><div><h1>Acessos</h1><div class="sub">Quem pode entrar no app. Cada pessoa vê só a própria planilha de clientes.</div></div></div>
+    ${semLista ? `<section class="panel warn"><div class="panel-h"><h2>⚠️ Falta um passo de configuração</h2></div><div class="panel-b">
+      <p style="margin:0 0 12px">Para os outros aparelhos conseguirem conferir quem tem acesso, o app precisa de uma <b>lista pública</b> (ela guarda só um código de cada e-mail, não o e-mail). Enquanto isso, só a sua conta entra.</p>
+      <div id="acLP"><button class="btn primary" data-act="acCriarLista">Criar lista pública</button></div></div></section>` : ''}
+    <section class="panel"><div class="panel-h"><h2>Liberar acesso</h2></div><div class="panel-b">
+      <form id="fAc" class="ac-form"><label>Nome<input name="nome" placeholder="Ex.: Maria" autocomplete="off"></label>
+      <label>E-mail da conta Google<input name="email" type="email" required placeholder="nome@gmail.com" autocomplete="off" inputmode="email"></label>
+      <button class="btn primary" type="submit">Liberar</button></form></div></section>
+    <section class="panel"><div class="panel-h"><h2>Pessoas com acesso</h2></div><div id="acLista"><div class="row static">Carregando…</div></div></section>`;
+}
+function linhaAcesso(a, admin) {
+  return `<div class="row static">${avatar(a.nome || a.email)}<div class="main"><div class="name">${esc(a.nome || a.email.split('@')[0])}${admin ? '<span class="tag">administradora</span>' : ''}</div>
+    <div class="small">${esc(a.email)}${a.adicionadoEm ? ' · liberado em ' + Core.fmtData(a.adicionadoEm) : ''}</div></div>
+    ${admin ? '' : `<div class="acts"><button class="btn sm danger" data-act="acDel" data-e="${esc(a.email)}">Retirar acesso</button></div>`}</div>`;
+}
+async function carregarAcessos() {
+  const lista = await run(() => Store.listarAcessos());
+  if (!lista) return;
+  S.acessos = lista;
+  const eu = Store.usuario();
+  const el = $('#acLista'); if (!el) return;
+  el.innerHTML = linhaAcesso({ email: eu.email, nome: eu.nome }, true) + (lista.length ? lista.map((a) => linhaAcesso(a)).join('') : '<div class="row static hint">Ninguém liberado ainda além de você.</div>');
+  const f = $('#fAc');
+  if (f) f.onsubmit = async (e) => {
+    e.preventDefault();
+    const email = f.email.value.trim().toLowerCase(), nome = f.nome.value.trim();
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast('Digite um e-mail válido.', { err: true });
+    if (Acessos.ehAdmin(email) || S.acessos.some((a) => a.email === email)) return toast('Esse e-mail já tem acesso.', { err: true });
+    const nova = [...S.acessos, { email, nome, adicionadoEm: Core.hojeISO() }];
+    const ok = await run(() => Store.salvarAcessos(nova), 'Acesso liberado para ' + (nome || email));
+    if (ok) { f.reset(); carregarAcessos(); }
+  };
+}
+
 /* ---------- AJUSTES ---------- */
 function viewConfig() {
   const u = Store.usuario();
@@ -413,6 +454,19 @@ document.addEventListener('click', async (e) => {
   if (a === 'restMsg') { $('#cfgMsg').value = MSG_PADRAO; $('#cfgMsg').dispatchEvent(new Event('input')); return; }
   if (a === 'salvarDias') { const n = Math.min(30, Math.max(0, parseInt($('#cfgDias').value, 10) || 0)); const cfg = await run(() => Store.salvarConfig({ ...S.config, diasAlerta: n }), 'Salvo'); if (cfg) S.config = cfg; return; }
   if (a === 'atualizar') return recarregar(false);
+  if (a === 'acDel') {
+    const alvo = S.acessos.find((x) => x.email === d.e); if (!alvo) return;
+    if (!confirm(`Retirar o acesso de ${alvo.nome || alvo.email}? A pessoa sai do app em até 5 minutos (ou na próxima vez que abrir). A planilha dela continua no Google Drive dela.`)) return;
+    const ok = await run(() => Store.salvarAcessos(S.acessos.filter((x) => x.email !== d.e)), 'Acesso retirado de ' + (alvo.nome || alvo.email));
+    if (ok) carregarAcessos(); return;
+  }
+  if (a === 'acCriarLista') {
+    b.disabled = true; b.textContent = 'Criando…';
+    const id = await run(() => Acessos.criarListaPublica());
+    if (!id) { b.disabled = false; b.textContent = 'Criar lista pública'; return; }
+    $('#acLP').innerHTML = `<p style="margin:0 0 8px">✅ Lista criada. Falta só ligar ela ao app: envie este código para quem configura o app (variável <b>ACESSOS_ID</b> no GitHub):</p><div class="codigo">${esc(id)}</div>`;
+    return;
+  }
   if (a === 'backup') return baixar(`backup-clientes-${Core.hojeISO()}.json`, JSON.stringify({ clientes: S.clientes, lancamentos: S.lancamentos, config: S.config }, null, 2), 'application/json');
   if (a === 'sair') {
     if (!confirm(Store.mode === 'demo' ? 'Restaurar os dados de demonstração? Suas alterações de teste serão perdidas.' : 'Sair da conta?')) return;
