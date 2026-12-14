@@ -1,30 +1,41 @@
-# Guia de configuração (versão 3: só navegador, uma planilha por pessoa)
+# Guia de configuração (só navegador, controle de acesso, planilhas no Drive da administradora)
 
 Já está tudo configurado para `https://nathan-ag-c.github.io/controle-clientes/`. Este guia serve para conferir ou refazer.
 
 ## Google Cloud (projeto "Controle de Clientes")
 
-1. **APIs ativadas:** Google Sheets API e **Google Drive API**.
+1. **APIs ativadas:** Google Sheets API, **Google Drive API** e **Google Picker API**.
 2. **Google Auth Platform → Acesso a dados:** escopos `openid`, `.../auth/userinfo.email`, `.../auth/userinfo.profile` e `https://www.googleapis.com/auth/drive.file`. Nenhum escopo "confidencial" (o antigo `.../auth/spreadsheets` foi retirado).
 3. **Clientes:** um cliente **Aplicativo da Web** com
    - Origem JavaScript: `https://nathan-ag-c.github.io`
    - URI de redirecionamento: `https://nathan-ag-c.github.io/controle-clientes/` (com a barra final)
 4. **Branding:** página inicial e política de privacidade (`.../controle-clientes/privacidade.html`), domínio autorizado `nathan-ag-c.github.io`.
 5. **Público-alvo:** Externo, **Em produção**.
+6. **Credenciais → Chave de API "Lista de acessos (site)":** APIs permitidas = Google Sheets API e Google Picker API; sites permitidos = `https://nathan-ag-c.github.io/*` **e** `https://docs.google.com/*` (sem esse segundo, o seletor do Google mostra "chave de desenvolvedor inválida", porque ele roda dentro de docs.google.com).
 
 ## GitHub (nathan-ag-c/controle-clientes)
 
 - **Settings → Pages → Source: GitHub Actions.**
-- **Settings → Secrets and variables → Actions → Variables:** `GOOGLE_WEB_CLIENT_ID` = ID do cliente Web.
+- **Settings → Secrets and variables → Actions → Variables:**
+  - `GOOGLE_WEB_CLIENT_ID` = ID do cliente Web
+  - `ADMIN_EMAILS` = e-mail da administradora (nathan2901@gmail.com)
+  - `GOOGLE_API_KEY` = chave de API acima
+  - `ACESSOS_ID` = ID da planilha "Controle de Clientes - lista de acessos (não editar)" (compartilhada como "Qualquer pessoa com o link: Leitor"; guarda só códigos, sem e-mails)
+- Depois de mudar uma variável, rode **Actions → Publicar versão web → Run workflow**.
 - Cada alteração na branch `main` publica o site sozinho (aba **Actions → Publicar versão web**).
 
-## Primeiro uso de cada pessoa
+## Liberar uma pessoa (administradora)
+
+1. Entrar no app com a conta administradora → **🔐 Acessos**.
+2. Nome + e-mail da conta Google → **Liberar**. O app cria "Controle de Clientes – Nome" no Drive da administradora e compartilha com a pessoa (o Google manda um e-mail avisando).
+3. **Retirar acesso** tira a pessoa do app e tira o compartilhamento. A planilha fica com a administradora.
+
+## Primeiro uso de cada pessoa liberada
 
 1. Abrir o endereço no navegador → **Entrar com Google**.
-2. Se aparecer aviso do Google sobre o app, seguir por **Avançado → Acessar Controle de Clientes**.
-3. O app cria a planilha "Controle de Clientes" no Google Drive da pessoa.
-4. Para trazer os clientes antigos: **Início → Escolher arquivo de dados → `dados-migrados.json`**. Só na conta de quem vai cuidar desses clientes.
-5. iPhone: Safari → **Compartilhar → Adicionar à Tela de Início**. PC: ícone **Instalar** na barra de endereço (opcional).
+2. **Abra sua planilha → Escolher minha planilha** → escolher "Controle de Clientes – Nome" no seletor do Google. Só uma vez; vale para todos os aparelhos.
+3. Para trazer clientes antigos: **Início → Escolher arquivo de dados** (`dados-migrados.json` ou um backup).
+4. iPhone: Safari → **Compartilhar → Adicionar à Tela de Início**. Se o seletor não abrir bem no iPhone, faça o passo 2 uma vez pelo navegador do computador.
 
 ## Problemas comuns
 
@@ -33,5 +44,7 @@ Já está tudo configurado para `https://nathan-ag-c.github.io/controle-clientes
 | `redirect_uri_mismatch` | O URI de redirecionamento no Google Cloud precisa ser idêntico ao endereço do site, com a barra final. |
 | "Não consegui procurar sua planilha no Google Drive (403)" | Ative a **Google Drive API** no projeto do Google Cloud. |
 | App abre em **modo demonstração** | Falta a variável `GOOGLE_WEB_CLIENT_ID`, ou o site não foi publicado depois de criá-la. |
+| "A chave de desenvolvedor da API é inválida" (no seletor) | Na chave de API, inclua `https://docs.google.com/*` nos sites permitidos e a Google Picker API nas APIs. Pode levar até 5 minutos para valer. |
+| "Acesso não liberado" | A conta não está na lista da tela Acessos. |
 | "Acesso vencido" | Normal: o acesso vale 1 hora. Ao reabrir, renova sozinho; se pedir, toque em **Entrar de novo**. |
 | Não marcou a permissão | Na tela do Google, permita o acesso aos arquivos usados pelo app. |
