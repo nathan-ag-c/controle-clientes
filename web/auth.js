@@ -121,6 +121,8 @@
       return { status: r.status, data };
     },
 
+    token: () => (tokenValido() ? sess.token : null),
+
     usuario() {
       const u = sess;
       return u && u.email ? { nome: u.nome || u.email, email: u.email } : { nome: 'Conta Google', email: '' };

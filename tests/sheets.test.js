@@ -43,12 +43,30 @@ function escrever(r, values) {
 function apiSheets(method, url, body, auth) {
   G.chamadas++;
   const dono = donoDoToken(auth);
-  if (url.startsWith('https://www.googleapis.com/drive/v3/files')) { // só arquivos criados pelo app, desta conta
-    const q = new URL(url).searchParams.get('q'); assert.ok(q.includes("name='Controle de Clientes'"));
-    return [200, { files: Object.entries(G.planilhas).filter(([, p]) => p.dono === dono && !p.lixo).map(([id]) => ({ id, name: 'Controle de Clientes' })) }];
+  const acessivel = (P) => P && !P.lixo && (P.dono === dono || ((P.compart || []).includes(dono) && (P.escolhido || []).includes(dono)));
+  if (url.startsWith('https://www.googleapis.com/drive/v3/')) { // Drive: só arquivos criados pelo app ou escolhidos no seletor
+    const u2 = new URL(url); const path = u2.pathname.replace('/drive/v3/', '');
+    let mm;
+    if ((mm = /^__picker\/(.+)$/.exec(path))) { const P = G.planilhas[mm[1]]; if (P && (P.compart || []).includes(dono)) (P.escolhido = P.escolhido || []).push(dono); return [200, {}]; }
+    if (path === 'files' && method === 'GET') {
+      const q = u2.searchParams.get('q'); let lista = Object.entries(G.planilhas).filter(([, P]) => acessivel(P) && !P.publica);
+      if ((mm = /name='([^']+)'/.exec(q))) lista = lista.filter(([, P]) => P.titulo === mm[1]);
+      if ((mm = /appProperties has \{ key='usuario' and value='([^']+)' \}/.exec(q))) lista = lista.filter(([, P]) => (P.app || {}).usuario === mm[1]);
+      return [200, { files: lista.map(([id, P]) => ({ id, name: P.titulo, appProperties: P.app })) }];
+    }
+    if ((mm = /^files\/([^/]+)$/.exec(path))) { const P = G.planilhas[mm[1]]; if (!acessivel(P)) return [404, { error: { message: 'File not found' } }];
+      if (method === 'PATCH') { P.app = Object.assign(P.app || {}, body.appProperties); return [200, { id: mm[1] }]; }
+      return [200, { id: mm[1], appProperties: P.app || {} }]; }
+    if ((mm = /^files\/([^/]+)\/permissions(?:\/(.+))?$/.exec(path))) { const P = G.planilhas[mm[1]]; if (!P || P.dono !== dono) return [403, { error: { message: 'no' } }];
+      P.compart = P.compart || [];
+      if (method === 'POST') { P.compart.push(body.emailAddress); return [200, { id: 'perm-' + body.emailAddress }]; }
+      if (method === 'GET') return [200, { permissions: [{ id: 'owner', emailAddress: P.dono, role: 'owner' }, ...P.compart.map((e) => ({ id: 'perm-' + e, emailAddress: e, role: 'writer' }))] }];
+      if (method === 'DELETE') { P.compart = P.compart.filter((e) => 'perm-' + e !== mm[2]); P.escolhido = (P.escolhido || []).filter((e) => 'perm-' + e !== mm[2]); return [204, null]; }
+    }
+    return [400, { error: { message: 'drive não simulado ' + method + ' ' + path } }];
   }
   if (method === 'POST' && /\/v4\/spreadsheets$/.test(new URL(url).pathname)) {
-    const id = 'PLAN_' + (++G.criadas) + '_abcdefghijklmnopqrstuvwxyz'; const p = { dono, sheets: {}, ids: {} };
+    const id = 'PLAN_' + (++G.criadas) + '_abcdefghijklmnopqrstuvwxyz'; const p = { dono, titulo: body.properties.title, sheets: {}, ids: {} };
     body.sheets.forEach((s2, i) => { p.sheets[s2.properties.title] = []; p.ids[s2.properties.title] = i * 10 + 1; });
     G.planilhas[id] = p; return [200, { spreadsheetId: id }];
   }
@@ -56,7 +74,7 @@ function apiSheets(method, url, body, auth) {
   if (!P || P.lixo) return [404, { error: { message: 'Requested entity was not found.' } }];
   const comChave = new URL(url).searchParams.get('key');
   if (comChave) { assert.ok(!auth, 'leitura pública vai sem token'); if (!(P.publica && method === 'GET' && comChave === 'KEY')) return [403, { error: { message: 'no' } }]; }
-  else if (P.dono !== dono) return [403, { error: { message: 'The caller does not have permission' } }];
+  else if (!acessivel(P)) return [P.dono === dono ? 404 : 403, { error: { message: 'The caller does not have permission' } }];
   G.sheets = P.sheets; G.ids = P.ids;
   if (G.expirar) return [401, { error: { message: 'expired' } }];
   if (G.proibido) return [403, { error: { message: 'The caller does not have permission' } }];
@@ -102,6 +120,16 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   await rota('https://www.googleapis.com/oauth2/v3/userinfo', (r) => { const e = donoDoToken(r.request().headers().authorization);
     r.fulfill({ contentType: 'application/json', body: JSON.stringify({ email: e, name: e.split('@')[0].replace(/^./, (c) => c.toUpperCase()) }) }); });
   await rota('https://oauth2.googleapis.com/revoke**', (r) => r.fulfill({ body: '' }));
+  await rota('https://apis.google.com/js/api.js', (r) => r.fulfill({ contentType: 'text/javascript', body: `
+    window.gapi = { load: (n, o) => setTimeout(o.callback, 10) };
+    window.google = { picker: { ViewId: { SPREADSHEETS: 's' }, DocsViewMode: { LIST: 'l' }, Action: { PICKED: 'picked', CANCEL: 'cancel' },
+      DocsView: function () { this.setMode = this.setQuery = this.setIncludeFolders = () => this; },
+      PickerBuilder: function () { const b = this; let cb, tok; ['addView', 'setDeveloperKey', 'setAppId', 'setLocale', 'setTitle'].forEach((k) => { b[k] = () => b; });
+        b.setOAuthToken = (t) => { tok = t; return b; }; b.setCallback = (c) => { cb = c; return b; };
+        b.build = () => ({ setVisible: async () => { window.__pickerUsado = true; const id = window.__escolher;
+          if (!id) return cb({ action: 'cancel' });
+          await fetch('https://www.googleapis.com/drive/v3/__picker/' + id, { headers: { Authorization: 'Bearer ' + tok } });
+          cb({ action: 'picked', docs: [{ id }] }); } }); } } };` }));
   const google = (r) => {
     const req = r.request(); assert.ok(/^Bearer tok-/.test(req.headers().authorization) || new URL(req.url()).searchParams.get('key'), 'sem token');
     let body = null; try { body = req.postDataJSON(); } catch { /* */ }
@@ -256,17 +284,33 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   assert.ok(!JSON.stringify(G.planilhas[idLista].sheets).includes('socio@'), 'lista pública não tem e-mail');
   const adminPlan = Object.keys(G.planilhas).find((k) => G.planilhas[k].dono === 'amigo@gmail.com' && G.planilhas[k].sheets.Acessos);
   assert.ok(adminPlan && G.planilhas[adminPlan].sheets.Acessos[1][0] === 'socio@gmail.com', 'e-mails ficam na planilha privada da administradora');
+  const [ID_S, PS] = Object.entries(G.planilhas).find(([, P]) => (P.app || {}).usuario === 'socio@gmail.com');
+  assert.strictEqual(PS.dono, 'amigo@gmail.com', 'planilha do sócio fica no Drive da administradora');
+  assert.strictEqual(PS.titulo, 'Controle de Clientes – Sócio'); assert.deepStrictEqual(PS.compart, ['socio@gmail.com']);
+  assert.strictEqual(G.planilhas[adminPlan].sheets.Acessos[1][3], ID_S, 'guarda o ID da planilha na lista privada');
   await ad.fill('#fAc [name=email]', 'socio@gmail.com'); await ad.click('#fAc button'); await ad.waitForSelector('#toast.err:has-text("já tem acesso")');
-  // A3) sócio agora entra e vê só os próprios clientes
-  await s1.reload(); await s1.click('#authBtn').catch(() => {}); await s1.waitForFunction(() => !document.getElementById('authScreen'), null, { timeout: 10000 });
-  await s1.click('nav a[data-r=clientes]'); await s1.click('.chip:has-text("Todos")'); await s1.waitForSelector('#cliLista .row');
-  assert.ok((await s1.innerText('#cliLista')).includes('Cliente do Sócio'));
+  // A3) sócio entra: escolhe no seletor a planilha compartilhada (uma vez) e usa ela
+  await s1.reload(); await s1.waitForSelector('#authScreen:has-text("Abra sua planilha")', { timeout: 10000 });
+  await s1.evaluate((id) => { window.__escolher = id; }, adminPlan); await s1.click('#authBtn'); // escolhe a planilha errada
+  await s1.waitForSelector('.auth-err'); assert.ok(await s1.locator('#authScreen:has-text("Abra sua planilha")').count());
+  await s1.evaluate((id) => { window.__escolher = id; }, ID_S); await s1.click('#authBtn');
+  await s1.waitForFunction(() => !document.getElementById('authScreen'), null, { timeout: 10000 });
+  await s1.goto(BASE + '#/'); await s1.waitForSelector('#impArq', { state: 'attached' }); // planilha nova, vazia
+  await s1.click('nav a[data-r=clientes]'); await s1.click('[data-act=novoCliente]'); await s1.fill('dialog [name=nome]', 'Cliente na planilha da Admin');
+  await s1.fill('dialog [name=valor]', '40'); await s1.click('dialog button.primary'); await s1.waitForSelector('h1:has-text("Cliente na planilha da Admin")');
+  assert.strictEqual(PS.sheets.Clientes[1][1], 'Cliente na planilha da Admin', 'dado gravado na planilha do Drive da administradora');
   assert.strictEqual(await s1.locator('#navAcessos:visible').count(), 0, 'sócio não vê a tela Acessos');
+  // aparelho novo do sócio: acha a planilha sem precisar escolher de novo
+  const s2 = await pagina('socio@gmail.com'); await s2.waitForFunction(() => !document.getElementById('authScreen'), null, { timeout: 10000 });
+  assert.ok(!(await s2.evaluate(() => window.__pickerUsado)), 'não abriu o seletor de novo');
+  await s2.click('nav a[data-r=clientes]'); await s2.click('.chip:has-text("Todos")'); await s2.waitForSelector('#cliLista .row');
+  assert.ok((await s2.innerText('#cliLista')).includes('Cliente na planilha da Admin'));
   // A4) estranho é barrado
   const e1 = await pagina('estranho@gmail.com'); await e1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
   // A5) administradora retira o acesso do sócio → ele é barrado na próxima conferência
   await ad.click('[data-act=acDel][data-e="socio@gmail.com"]'); await ad.waitForSelector('#toast:has-text("Acesso retirado")');
   assert.strictEqual(G.planilhas[idLista].sheets.lista.filter((r) => r && r[0]).length, 0);
+  assert.deepStrictEqual(PS.compart, [], 'compartilhamento retirado'); assert.ok(G.planilhas[ID_S], 'planilha continua com a administradora');
   await s1.reload(); await s1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
 
   await b.close(); server.close();

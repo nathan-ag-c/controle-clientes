@@ -1,6 +1,5 @@
 /* Camada de dados no GOOGLE SHEETS (API v4). Mesma interface de store-demo.js.
- * Cada pessoa tem a SUA planilha: no primeiro acesso o app cria "Controle de Clientes" no Google
- * Drive da conta que entrou; nos outros aparelhos ele encontra essa mesma planilha pelo Drive.
+ * Cada pessoa tem a SUA planilha, todas guardadas no Drive da administradora (ver planilhas.js).
  * Abas: Clientes, Lancamentos, Config (criadas automaticamente se faltarem).
  * Cada linha tem um "id". Antes de alterar/excluir, o app relê a coluna de ids para achar a
  * linha certa, mesmo que outra pessoa tenha incluído ou apagado linhas nesse meio tempo.
@@ -14,7 +13,7 @@
     Lancamentos: ['id', 'clienteId', 'cliente', 'referencia', 'valor', 'vencimento', 'forma', 'pago', 'dataPagamento', 'obs', 'atualizadoEm', 'atualizadoPor'],
     Config: ['chave', 'valor']
   };
-  const K_PLAN = 'mc_planilha';
+  const K_PLAN = 'mc_planilha2';
   let planilhaId = '', sheetIds = {}, cab = {}, brutos = { Clientes: {}, Lancamentos: {} }, nomes = {};
 
   /* ---------- utilidades ---------- */
@@ -103,24 +102,13 @@
     ids.forEach((id) => delete brutos[aba][id]);
   }
 
-  /* ---------- qual planilha: a de cada conta ---------- */
-  const NOME = 'Controle de Clientes';
+  /* ---------- qual planilha: administradora usa a dela; os outros, a que ela criou e compartilhou ---------- */
   const chavePlan = () => K_PLAN + ':' + (Auth.usuario().email || '?');
-  async function acharOuCriarPlanilha() {
+  async function acharOuCriarPlanilha(erro) {
     const salvo = Auth.LS.get(chavePlan());
     if (salvo) return salvo;
-    // procura no Drive (só enxerga arquivos criados por este app)
-    const q = encodeURIComponent(`name='${NOME}' and mimeType='application/vnd.google-apps.spreadsheet' and trashed=false`);
-    const r = await Auth.request('GET', `https://www.googleapis.com/drive/v3/files?q=${q}&orderBy=createdTime&fields=files(id,name)&spaces=drive`);
-    if (r.status >= 300) throw new Error('Não consegui procurar sua planilha no Google Drive (' + r.status + ').');
-    let id = r.data && r.data.files && r.data.files[0] && r.data.files[0].id;
-    if (!id) {
-      const c = await Auth.request('POST', 'https://sheets.googleapis.com/v4/spreadsheets', {
-        properties: { title: NOME, locale: 'pt_BR', timeZone: 'America/Sao_Paulo' },
-        sheets: Object.keys(ABAS).map((title) => ({ properties: { title, gridProperties: { frozenRowCount: 1 } } })) });
-      if (c.status >= 300) throw new Error('Não consegui criar sua planilha no Google Drive (' + c.status + ').');
-      id = c.data.spreadsheetId;
-    }
+    const email = Auth.usuario().email;
+    const id = await Planilhas.daConta(email, !Acessos.ativo || Acessos.ehAdmin(email), erro);
     Auth.LS.set(chavePlan(), id);
     return id;
   }
@@ -146,10 +134,10 @@
   }
 
   async function abaAcessos() {
-    if (sheetIds.Acessos !== undefined) return;
+    if (sheetIds.Acessos !== undefined) { await api('PUT', `/values/${rng('Acessos!A1:D1')}?valueInputOption=RAW`, { values: [['email', 'nome', 'adicionadoEm', 'planilha']] }); return; }
     const r = await api('POST', ':batchUpdate', { requests: [{ addSheet: { properties: { title: 'Acessos', gridProperties: { frozenRowCount: 1 } } } }] });
     sheetIds.Acessos = r.replies[0].addSheet.properties.sheetId;
-    await api('PUT', `/values/${rng('Acessos!A1:C1')}?valueInputOption=RAW`, { values: [['email', 'nome', 'adicionadoEm']] });
+    await api('PUT', `/values/${rng('Acessos!A1:D1')}?valueInputOption=RAW`, { values: [['email', 'nome', 'adicionadoEm', 'planilha']] });
   }
 
   let pronto = null;
@@ -159,7 +147,11 @@
     planilhaId = await acharOuCriarPlanilha();
     try { await prepararAbas(); }
     catch (e) { // planilha apagada ou sem acesso: esquece e procura/cria de novo
-      if (/não encontrada|permissão/.test(e.message) && Auth.LS.get(chavePlan())) { Auth.LS.del(chavePlan()); planilhaId = await acharOuCriarPlanilha(); await prepararAbas(); }
+      if (/não encontrada|permissão/.test(e.message) && Auth.LS.get(chavePlan())) {
+        Auth.LS.del(chavePlan());
+        planilhaId = await acharOuCriarPlanilha(Acessos.ehAdmin(Auth.usuario().email) ? undefined : 'Não consegui abrir sua planilha. Se ela foi trocada, escolha de novo.');
+        await prepararAbas();
+      }
       else throw e;
     }
     Auth.tela(null);
@@ -215,13 +207,19 @@
     /* ----- administradora: lista de acessos (aba "Acessos" da planilha dela) ----- */
     async listarAcessos() {
       await pronta(); await abaAcessos();
-      const r = await api('GET', `/values/${rng('Acessos!A2:C')}`);
-      return (r.values || []).filter((l) => l[0]).map((l) => ({ email: String(l[0]).trim().toLowerCase(), nome: l[1] || '', adicionadoEm: l[2] || '' }));
+      const r = await api('GET', `/values/${rng('Acessos!A2:D')}`);
+      return (r.values || []).filter((l) => l[0]).map((l) => ({ email: String(l[0]).trim().toLowerCase(), nome: l[1] || '', adicionadoEm: l[2] || '', planilha: l[3] || '' }));
     },
+    /* Grava a lista: cria e compartilha a planilha de quem entrou, descompartilha de quem saiu,
+       e atualiza a lista pública. Também serve para sincronizar (chamada com a mesma lista). */
     async salvarAcessos(lista) {
       await pronta(); await abaAcessos();
-      await api('POST', `/values/${rng('Acessos!A2:C')}:clear`, {});
-      if (lista.length) await api('PUT', `/values/${rng('Acessos!A2:C' + (lista.length + 1))}?valueInputOption=RAW`, { values: lista.map((a) => [a.email, a.nome, a.adicionadoEm]) });
+      const antes = await window.Store.listarAcessos();
+      lista = lista.map((a) => ({ ...a }));
+      for (const a of lista) if (!a.planilha) a.planilha = await Planilhas.criarPara(a.email, a.nome);
+      for (const a of antes) if (a.planilha && !lista.some((x) => x.email === a.email)) await Planilhas.descompartilhar(a.planilha, a.email);
+      await api('POST', `/values/${rng('Acessos!A2:D')}:clear`, {});
+      if (lista.length) await api('PUT', `/values/${rng('Acessos!A2:D' + (lista.length + 1))}?valueInputOption=RAW`, { values: lista.map((a) => [a.email, a.nome, a.adicionadoEm, a.planilha]) });
       await Acessos.publicar(lista.map((a) => a.email));
       return lista;
     },

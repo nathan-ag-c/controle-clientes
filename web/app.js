@@ -370,7 +370,7 @@ const souAdmin = () => Store.mode === 'sheets' && window.Acessos && Acessos.ativ
 function viewAcessos() {
   if (!souAdmin()) return `<div class="page-head"><h1>Acessos</h1></div><section class="panel"><div class="panel-b">Só a conta administradora vê esta tela.</div></section>`;
   const semLista = !Acessos.listaPublicaId();
-  return `<div class="page-head"><div><h1>Acessos</h1><div class="sub">Quem pode entrar no app. Cada pessoa vê só a própria planilha de clientes.</div></div></div>
+  return `<div class="page-head"><div><h1>Acessos</h1><div class="sub">Quem pode entrar no app. Cada pessoa vê só a própria planilha, e todas ficam no seu Google Drive.</div></div></div>
     ${semLista ? `<section class="panel warn"><div class="panel-h"><h2>⚠️ Falta um passo de configuração</h2></div><div class="panel-b">
       <p style="margin:0 0 12px">Para os outros aparelhos conseguirem conferir quem tem acesso, o app precisa de uma <b>lista pública</b> (ela guarda só um código de cada e-mail, não o e-mail). Enquanto isso, só a sua conta entra.</p>
       <div id="acLP"><button class="btn primary" data-act="acCriarLista">Criar lista pública</button></div></div></section>` : ''}
@@ -382,15 +382,18 @@ function viewAcessos() {
 }
 function linhaAcesso(a, admin) {
   return `<div class="row static">${avatar(a.nome || a.email)}<div class="main"><div class="name">${esc(a.nome || a.email.split('@')[0])}${admin ? '<span class="tag">administradora</span>' : ''}</div>
-    <div class="small">${esc(a.email)}${a.adicionadoEm ? ' · liberado em ' + Core.fmtData(a.adicionadoEm) : ''}</div></div>
+    <div class="small">${esc(a.email)}${a.adicionadoEm ? ' · liberado em ' + Core.fmtData(a.adicionadoEm) : ''}${a.planilha ? ` · <a href="${esc(Planilhas.linkPara(a.planilha))}" target="_blank" rel="noopener">planilha</a>` : ''}</div></div>
     ${admin ? '' : `<div class="acts"><button class="btn sm danger" data-act="acDel" data-e="${esc(a.email)}">Retirar acesso</button></div>`}</div>`;
 }
 async function carregarAcessos() {
-  const lista = await run(() => Store.listarAcessos());
+  let lista = await run(() => Store.listarAcessos());
   if (!lista) return;
   S.acessos = lista;
-  // mantém a lista pública igual à sua (ex.: pessoas liberadas antes de a lista pública existir)
-  if (Acessos.listaPublicaId()) Acessos.publicar(lista.map((a) => a.email)).catch((e) => toast(e.message, { err: true }));
+  // mantém tudo em dia: cria a planilha de quem ainda não tem e atualiza a lista pública
+  if (Acessos.listaPublicaId()) {
+    if (lista.some((a) => !a.planilha)) { const s2 = await run(() => Store.salvarAcessos(lista)); if (s2) S.acessos = lista = s2; }
+    else Acessos.publicar(lista.map((a) => a.email)).catch((e) => toast(e.message, { err: true }));
+  }
   const eu = Store.usuario();
   const el = $('#acLista'); if (!el) return;
   el.innerHTML = linhaAcesso({ email: eu.email, nome: eu.nome }, true) + (lista.length ? lista.map((a) => linhaAcesso(a)).join('') : '<div class="row static hint">Ninguém liberado ainda além de você.</div>');
@@ -401,7 +404,9 @@ async function carregarAcessos() {
     if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return toast('Digite um e-mail válido.', { err: true });
     if (Acessos.ehAdmin(email) || S.acessos.some((a) => a.email === email)) return toast('Esse e-mail já tem acesso.', { err: true });
     const nova = [...S.acessos, { email, nome, adicionadoEm: Core.hojeISO() }];
-    const ok = await run(() => Store.salvarAcessos(nova), 'Acesso liberado para ' + (nome || email));
+    const bt = f.querySelector('button'); bt.disabled = true; bt.textContent = 'Criando a planilha…';
+    const ok = await run(() => Store.salvarAcessos(nova), `Acesso liberado. A planilha de ${nome || email} foi criada no seu Drive e compartilhada.`);
+    bt.disabled = false; bt.textContent = 'Liberar';
     if (ok) { f.reset(); carregarAcessos(); }
   };
 }
@@ -458,7 +463,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'atualizar') return recarregar(false);
   if (a === 'acDel') {
     const alvo = S.acessos.find((x) => x.email === d.e); if (!alvo) return;
-    if (!confirm(`Retirar o acesso de ${alvo.nome || alvo.email}? A pessoa sai do app em até 5 minutos (ou na próxima vez que abrir). A planilha dela continua no Google Drive dela.`)) return;
+    if (!confirm(`Retirar o acesso de ${alvo.nome || alvo.email}? A pessoa sai do app em até 5 minutos (ou na próxima vez que abrir) e deixa de ver a planilha, que continua no seu Drive.`)) return;
     const ok = await run(() => Store.salvarAcessos(S.acessos.filter((x) => x.email !== d.e)), 'Acesso retirado de ' + (alvo.nome || alvo.email));
     if (ok) carregarAcessos(); return;
   }
