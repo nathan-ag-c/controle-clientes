@@ -51,7 +51,8 @@
     await carregarPicker();
     return new Promise((ok) => {
       const view = new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)
-        .setMode(google.picker.DocsViewMode.LIST).setQuery('Controle de Clientes').setIncludeFolders(false);
+        .setMode(google.picker.DocsViewMode.LIST).setQuery('Controle de Clientes').setIncludeFolders(false)
+        .setOwnedByMe(false); // só planilhas que a administradora compartilhou (esconde as da própria pessoa)
       new google.picker.PickerBuilder()
         .addView(view).setOAuthToken(Auth.token()).setDeveloperKey(CFG.apiKey)
         .setAppId(String(CFG.webClientId || '').split('-')[0]).setLocale('pt-BR')

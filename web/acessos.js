@@ -59,7 +59,7 @@
     /* (administradora) cria a lista pública vazia e devolve o ID */
     async criarListaPublica() {
       const r = await Auth.request('POST', 'https://sheets.googleapis.com/v4/spreadsheets', {
-        properties: { title: 'Controle de Clientes - lista de acessos (não editar)' },
+        properties: { title: 'Lista de acessos do app (nao editar)' }, // nome sem "Controle de Clientes" para não aparecer no seletor
         sheets: [{ properties: { title: 'lista' } }] });
       if (r.status >= 300) throw new Error('Não consegui criar a lista pública (' + r.status + ').');
       return r.data.spreadsheetId;

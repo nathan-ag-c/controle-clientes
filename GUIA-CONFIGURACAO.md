@@ -20,7 +20,7 @@ Já está tudo configurado para `https://nathan-ag-c.github.io/controle-clientes
   - `GOOGLE_WEB_CLIENT_ID` = ID do cliente Web
   - `ADMIN_EMAILS` = e-mail da administradora (nathan2901@gmail.com)
   - `GOOGLE_API_KEY` = chave de API acima
-  - `ACESSOS_ID` = ID da planilha "Controle de Clientes - lista de acessos (não editar)" (compartilhada como "Qualquer pessoa com o link: Leitor"; guarda só códigos, sem e-mails)
+  - `ACESSOS_ID` = ID da planilha "Lista de acessos do app (nao editar)" (compartilhada como "Qualquer pessoa com o link: Leitor"; guarda só códigos, sem e-mails)
 - Depois de mudar uma variável, rode **Actions → Publicar versão web → Run workflow**.
 - Cada alteração na branch `main` publica o site sozinho (aba **Actions → Publicar versão web**).
 

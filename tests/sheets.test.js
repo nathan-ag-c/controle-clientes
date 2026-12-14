@@ -123,7 +123,7 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   await rota('https://apis.google.com/js/api.js', (r) => r.fulfill({ contentType: 'text/javascript', body: `
     window.gapi = { load: (n, o) => setTimeout(o.callback, 10) };
     window.google = { picker: { ViewId: { SPREADSHEETS: 's' }, DocsViewMode: { LIST: 'l' }, Action: { PICKED: 'picked', CANCEL: 'cancel' },
-      DocsView: function () { this.setMode = this.setQuery = this.setIncludeFolders = () => this; },
+      DocsView: function () { this.setMode = this.setQuery = this.setIncludeFolders = this.setOwnedByMe = () => this; },
       PickerBuilder: function () { const b = this; let cb, tok; ['addView', 'setDeveloperKey', 'setAppId', 'setLocale', 'setTitle'].forEach((k) => { b[k] = () => b; });
         b.setOAuthToken = (t) => { tok = t; return b; }; b.setCallback = (c) => { cb = c; return b; };
         b.build = () => ({ setVisible: async () => { window.__pickerUsado = true; const id = window.__escolher;
