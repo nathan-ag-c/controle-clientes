@@ -165,7 +165,7 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   const REAL = path.resolve(__dirname, '../dados-privados/seed.js'); global.window = {}; require(REAL);
   await p.setInputFiles('#impArq', { name: 'dados-migrados.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(global.window.SEED)) });
   await p.waitForSelector('.panel.danger', { timeout: 15000 });
-  assert.strictEqual(G.sheets.Clientes.length, 77); assert.strictEqual(G.sheets.Lancamentos.length, 77);
+  assert.strictEqual(G.sheets.Clientes.length, 77); await p.waitForSelector('#toast:has-text("Mensalidades de")'); assert.strictEqual(G.sheets.Lancamentos.length, 1 + 76 + 76, 'importados + mês atual gerado sozinho'); assert.ok(G.sheets.Config.some((l) => l && l[0] === 'mesesGerados'));
   assert.ok(await p.locator('#impArq').count() === 0);
   assert.strictEqual(campo('Lancamentos', G.sheets.Lancamentos[1][0], 'cliente') !== '', true, 'nome do cliente na aba de lançamentos');
   assert.strictEqual(campo('Clientes', 'c028', 'ativo'), 'SIM');
@@ -181,7 +181,7 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   assert.strictEqual(G.sheets.Clientes.length, 76, 'não pode criar linha duplicada');
 
   // 4) marcar como pago
-  const lid = linhaDe('Lancamentos', G.sheets.Lancamentos.find((r) => r[1] === alvo)[0])[0];
+  const lid = 'm-' + alvo + '-' + (await p.evaluate(() => Core.mesAtual())); assert.ok(linhaDe('Lancamentos', lid), 'mensalidade do mês gerada com id fixo');
   await p.click('.row.static [data-act=pagar]'); await p.waitForTimeout(300);
   assert.strictEqual(campo('Lancamentos', lid, 'pago'), 'SIM');
   assert.ok(/^\d{4}-\d{2}-\d{2}$/.test(campo('Lancamentos', lid, 'dataPagamento')));

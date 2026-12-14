@@ -7,7 +7,7 @@ const slug = (s) => s.replace(/\s+/g, '-');
 const MSG_PADRAO = 'Olá, {primeiro_nome}! Tudo bem? Passando para lembrar da mensalidade de {mes}, no valor de {valor}, com vencimento em {vencimento}. Qualquer dúvida é só me chamar. Obrigado!';
 
 const S = { clientes: [], lancamentos: [], config: { mensagemCobranca: MSG_PADRAO, diasAlerta: 3 },
-  acessos: [], mes: Core.mesAtual(), cliFiltro: 'ativos', cliBusca: '', syncedAt: null, carregado: false, offline: false };
+  acessos: [], ini: { busca: '', filtro: 'todos', ordem: 'vencimento' }, mes: Core.mesAtual(), cliFiltro: 'ativos', cliBusca: '', syncedAt: null, carregado: false, offline: false };
 const cliente = (id) => S.clientes.find((c) => c.id === id);
 const lanc = (id) => S.lancamentos.find((l) => l.id === id);
 
@@ -52,14 +52,49 @@ function subStatus(l) {
   return l.dias < 0 ? plural(-l.dias, 'dia de atraso', 'dias de atraso') : l.dias === 0 ? 'vence hoje' : l.dias === 1 ? 'vence amanhã' : `vence em ${l.dias} dias`;
 }
 
+/* ---------- mensalidades automáticas ----------
+ * Uma vez por mês (ao abrir o app), cria o lançamento do mês atual para cada cliente ativo.
+ * O mês fica anotado em Config (mesesGerados), então um lançamento apagado depois não volta.
+ * O id é fixo por cliente+mês: se dois aparelhos gerarem juntos, não duplica. */
+let gerando = false;
+const idMensalidade = (clienteId, ref) => `m-${clienteId}-${ref}`;
+async function gerarAutomatico() {
+  const ref = Core.mesAtual();
+  const feitos = String(S.config.mesesGerados || '').split(',').filter(Boolean);
+  if (gerando || feitos.includes(ref) || !S.clientes.some((c) => c.ativo !== false)) return;
+  gerando = true;
+  try {
+    const novos = Core.gerarMensalidades(S.clientes, S.lancamentos, ref).map((n) => ({ ...n, id: idMensalidade(n.clienteId, ref) }));
+    if (novos.length) {
+      const salvos = await Store.salvarLancamentos(novos);
+      S.lancamentos.push(...salvos);
+    }
+    const cfg = await Store.salvarConfig({ ...S.config, mesesGerados: [...feitos, ref].slice(-24).join(',') });
+    S.config = { ...S.config, ...cfg };
+    if (novos.length) { toast(`Mensalidades de ${Core.fmtMes(ref)} geradas: ${novos.length}`); render(); }
+  } catch (e) { toast('Não consegui gerar as mensalidades do mês: ' + e.message, { err: true }); }
+  finally { gerando = false; }
+}
+/* cliente novo (ou reativado) ganha a mensalidade do mês atual na hora */
+async function mensalidadeDoMesPara(c) {
+  const ref = Core.mesAtual();
+  if (!String(S.config.mesesGerados || '').split(',').includes(ref)) return; // o mês ainda vai ser gerado para todos
+  const [n] = Core.gerarMensalidades([c], S.lancamentos, ref);
+  if (!n) return;
+  const s = await run(() => Store.salvarLancamento({ ...n, id: idMensalidade(c.id, ref) }));
+  if (s) S.lancamentos.push(s);
+}
+
 /* ---------- dados ---------- */
 async function recarregar(silencioso) {
   try {
     const d = await Store.carregar();
-    S.clientes = d.clientes || []; S.lancamentos = d.lancamentos || [];
+    S.clientes = d.clientes || [];
+    const vistos = new Set(); S.lancamentos = (d.lancamentos || []).filter((l) => !vistos.has(l.id) && vistos.add(l.id)); // ignora linha repetida
     S.config = Object.assign({ mensagemCobranca: MSG_PADRAO, diasAlerta: 3 }, d.config || {});
     S.syncedAt = new Date(); S.offline = false; S.carregado = true;
     if (!silencioso) toast('Dados atualizados');
+    gerarAutomatico();
   } catch (e) {
     S.offline = true; if (!silencioso || !S.carregado) toast(e.message || 'Não foi possível carregar.', { err: true });
   }
@@ -105,6 +140,7 @@ function render() {
   const views = { inicio: viewInicio, clientes: viewClientes, cliente: () => viewFicha(id), relatorio: viewRelatorio, config: viewConfig, acessos: viewAcessos };
   v.innerHTML = (views[rota] || viewInicio)();
   if (rota === 'clientes') listaClientes();
+  if (rota === 'inicio') listaInicio();
   if (rota === 'config') bindConfig();
   if (rota === 'acessos' && souAdmin()) carregarAcessos();
   window.scrollTo(0, y);
@@ -134,7 +170,7 @@ function viewInicio() {
   const painelP = al.proximos.length ? `<section class="panel warn"><div class="panel-h"><h2>🟡 Vencem em até ${plural(dias, 'dia', 'dias')}</h2><span class="meta">${plural(al.proximos.length, 'lançamento', 'lançamentos')} · ${Core.brl(al.totalProximos)}</span></div>${al.proximos.map(rowAlerta).join('')}</section>` : '';
   const tudoOk = !al.vencidos.length && !al.proximos.length ? `<section class="panel good"><div class="panel-h"><h2>🎉 Tudo em dia</h2><span class="meta">Nada vencido nem vencendo nos próximos ${plural(dias, 'dia', 'dias')}.</span></div></section>` : '';
   return `<div class="page-head"><div><h1>Início</h1><div class="sub cap1">${hojeLongo()}</div></div>
-    <div class="head-actions"><button class="btn primary" data-act="gerar">⚡ Gerar mensalidades</button></div></div>
+    <div class="head-actions"><button class="btn" data-act="gerar" title="As mensalidades do mês atual são geradas sozinhas. Use para gerar outro mês.">⚡ Gerar outro mês</button></div></div>
     ${Store.mode === 'sheets' && S.carregado && !S.clientes.length ? `<section class="panel"><div class="panel-h"><h2>📥 Planilha vazia</h2></div><div class="panel-b">
       <p style="margin:0 0 12px">Essa planilha ainda não tem clientes. Para trazer os clientes da planilha antiga, escolha o arquivo <b>dados-migrados.json</b> (ou um backup .json baixado pelo app).</p>
       <label class="btn primary" style="cursor:pointer">Escolher arquivo de dados<input type="file" id="impArq" accept=".json,application/json" hidden></label></div></section>` : ''}
@@ -147,7 +183,38 @@ function viewInicio() {
       <div class="kpi late"><div class="l">Vencido</div><div class="v">${Core.brl(r.vencido)}</div><div class="n">${plural(r.qtd.VENCIDO, 'vencido', 'vencidos')}</div></div>
     </div>
     <div class="panel"><div class="panel-b"><div style="display:flex;justify-content:space-between"><span>Recebimento do mês</span><b>${Math.round(r.recebimento * 100)}%</b></div><div class="bar"><span style="width:${Math.round(r.recebimento * 100)}%"></span></div>
-    ${r.lancamentos.length ? '' : `<p class="hint" style="margin:10px 0 0">Ainda não há lançamentos em ${Core.fmtMes(S.mes)}. Use “Gerar mensalidades”.</p>`}</div></div>`;
+    ${r.lancamentos.length ? '' : `<p class="hint" style="margin:10px 0 0">Ainda não há lançamentos em ${Core.fmtMes(S.mes)}.</p>`}</div></div>
+    <section class="panel"><div class="panel-h"><h2>Mensalidades de ${Core.fmtMes(S.mes)}</h2><span class="meta" id="iniTotal"></span></div><div class="panel-b">
+      <div class="ini-ctrl"><input id="iniBusca" type="search" placeholder="Buscar cliente…" value="${esc(S.ini.busca)}" autocomplete="off">
+      <label class="ini-ord">Ordenar por<select id="iniOrdem">${[['vencimento', 'Data de vencimento'], ['nome', 'Ordem alfabética'], ['situacao', 'Pago / não pago']].map(([v, t]) => `<option value="${v}" ${S.ini.ordem === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label></div>
+      <div class="chips" id="iniChips" style="margin-top:10px"></div></div>
+      <div id="iniLista"></div></section>`;
+}
+const pagoOuGratis = (l) => l.status === 'PAGO' || l.status === 'GRÁTIS';
+function listaInicio() {
+  const el = $('#iniLista'); if (!el) return;
+  const dias = +S.config.diasAlerta || 3;
+  const todos = S.lancamentos.filter((l) => l.referencia === S.mes && cliente(l.clienteId)).map((l) => ({ l: Core.comStatus(l), c: cliente(l.clienteId) }));
+  const filtros = {
+    todos: () => true,
+    pagos: (x) => pagoOuGratis(x.l),
+    abertos: (x) => !pagoOuGratis(x.l),
+    proximos: (x) => !pagoOuGratis(x.l) && x.l.dias !== null && x.l.dias >= 0 && x.l.dias <= dias
+  };
+  const nomes = { todos: 'Todos', pagos: 'Pagos', abertos: 'Não pagos', proximos: `Vencendo em até ${plural(dias, 'dia', 'dias')}` };
+  $('#iniChips').innerHTML = Object.keys(filtros).map((k) => `<button class="chip ${S.ini.filtro === k ? 'on' : ''}" data-act="iniFiltro" data-f="${k}">${nomes[k]}<small>${todos.filter(filtros[k]).length}</small></button>`).join('');
+  const q = Core.norm(S.ini.busca);
+  const lista = todos.filter(filtros[S.ini.filtro]).filter((x) => !q || Core.norm(x.c.nome).includes(q));
+  const porVenc = (a, b) => (a.l.vencimento || '9').localeCompare(b.l.vencimento || '9') || cmpNome(a.c, b.c);
+  const ordens = { vencimento: porVenc, nome: (a, b) => cmpNome(a.c, b.c), situacao: (a, b) => (pagoOuGratis(a.l) - pagoOuGratis(b.l)) || porVenc(a, b) };
+  lista.sort(ordens[S.ini.ordem] || porVenc);
+  $('#iniTotal').textContent = `${plural(lista.length, 'mensalidade', 'mensalidades')} · ${Core.brl(Core.soma(lista.map((x) => x.l)))}`;
+  el.innerHTML = lista.length ? lista.map(({ l, c }) => `<div class="row" data-go="#/cliente/${c.id}">${avatar(c.nome)}
+      <div class="main"><div class="name">${esc(c.nome)}</div><div class="small">vence ${Core.fmtData(l.vencimento)}${subStatus(l) ? ' · ' + subStatus(l) : ''}</div></div>
+      <div class="val">${l.status === 'GRÁTIS' ? 'grátis' : Core.brl(l.valor)}</div>${badge(l.status)}
+      <div class="acts">${pagoOuGratis(l) ? '' : `<button class="btn sm wa" data-act="cobrar" data-c="${c.id}" data-l="${l.id}" title="Cobrar no WhatsApp">💬<span class="txt"> Cobrar</span></button>
+      <button class="btn sm" data-act="pagar" data-l="${l.id}" title="Marcar como pago">✔<span class="txt"> Pago</span></button>`}</div></div>`).join('')
+    : `<div class="row static hint">${todos.length ? 'Nenhuma mensalidade com esse filtro.' : `Nenhuma mensalidade em ${Core.fmtMes(S.mes)}.`}</div>`;
 }
 
 function abrirGerar() {
@@ -259,6 +326,7 @@ function abrirCliente(c) {
       if (!obj.nome) return;
       const s = await run(() => Store.salvarCliente(obj)); if (!s) return;
       const i = S.clientes.findIndex((x) => x.id === s.id); if (i >= 0) S.clientes[i] = s; else S.clientes.push(s);
+      if (novo || (s.ativo && !c.ativo)) await mensalidadeDoMesPara(s);
       d.close(); if (novo) location.hash = '#/cliente/' + s.id; render(); toast('Cliente salvo');
     };
   });
@@ -453,6 +521,7 @@ document.addEventListener('click', async (e) => {
   if (a === 'editarLanc') return abrirLancamento(lanc(d.l));
   if (a === 'delLanc') return excluirLancamento(d.l);
   if (a === 'filtro') { S.cliFiltro = d.f; return listaClientes(); }
+  if (a === 'iniFiltro') { S.ini.filtro = d.f; return listaInicio(); }
   if (a === 'verAtraso') { S.cliFiltro = 'atraso'; return; }
   if (a === 'imprimir') return window.print();
   if (a === 'csv') return exportarCSV();
@@ -491,7 +560,11 @@ document.addEventListener('change', async (e) => {
   const ok = await run(async () => { await Store.importar(dados); return true; }, 'Dados copiados para a planilha');
   if (ok) recarregar(true);
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'busca') { S.cliBusca = e.target.value; listaClientes(); } });
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'busca') { S.cliBusca = e.target.value; listaClientes(); }
+  if (e.target.id === 'iniBusca') { S.ini.busca = e.target.value; listaInicio(); }
+  if (e.target.id === 'iniOrdem') { S.ini.ordem = e.target.value; listaInicio(); }
+});
 // ao voltar para o app (principalmente no celular) e a cada 5 min, busca dados novos
 document.addEventListener('visibilitychange', () => { if (!document.hidden && S.carregado && !$('dialog[open]')) recarregar(true); });
 setInterval(() => { if (!document.hidden && S.carregado && !$('dialog[open]')) recarregar(true); }, 300000);

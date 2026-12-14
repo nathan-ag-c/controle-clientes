@@ -14,6 +14,11 @@ App para controlar clientes e mensalidades: ficha do cliente, lançamentos por m
 2. A planilha nasce vazia. Para trazer clientes da planilha antiga: **Início → Escolher arquivo de dados** → arquivo `.json` (ex.: `dados-migrados.json`). Também aceita um backup baixado em **Ajustes**.
 3. Ou cadastrar os clientes pelo botão **+ Novo cliente**.
 
+## Mensalidades
+
+- **Automáticas:** ao abrir o app, as mensalidades do mês atual são criadas sozinhas para os clientes ativos (uma vez por mês; o mês fica anotado em Config → `mesesGerados`, então um lançamento apagado não volta). Cliente novo ganha a do mês na hora do cadastro. O botão **Gerar outro mês** serve para adiantar o mês seguinte.
+- **Início → Mensalidades do mês:** busca por cliente, filtros (Todos, Pagos, Não pagos, Vencendo em até N dias) e ordenação (data de vencimento, ordem alfabética, pago/não pago). As setas do "Resumo do mês" trocam o mês.
+
 ## Como os dados ficam na planilha
 
 - Abas **Clientes**, **Lancamentos** e **Config**, com cabeçalho na linha 1. Cada linha tem um **id**: não apague nem altere essa coluna.

@@ -22,6 +22,30 @@ const shots = process.env.SHOTS || '';
 
   /* ===== DESKTOP ===== */
   const p = await pagina({ viewport: { width: 1280, height: 820 } });
+  // mensalidades do mês atual geradas sozinhas ao abrir
+  await p.waitForSelector('#toast:has-text("Mensalidades de")');
+  const mesAtualTxt = await p.evaluate(() => Core.fmtMes(Core.mesAtual()));
+  assert.ok((await txt(p, '#toast')).includes(mesAtualTxt + ' geradas: 76'), await txt(p, '#toast'));
+  await p.waitForSelector('#iniLista .row'); assert.strictEqual(await p.locator('#iniLista .row').count(), 76);
+  if (shots) await p.screenshot({ path: shots + '/d-inicio-lista.png', fullPage: true });
+  // busca, filtros e ordenação na lista do Início
+  await p.fill('#iniBusca', 'zzzz'); assert.ok((await txt(p, '#iniLista')).includes('Nenhuma mensalidade'));
+  await p.fill('#iniBusca', '');
+  await p.click('[data-act=iniFiltro][data-f=pagos]'); assert.strictEqual(await p.locator('#iniLista .row').count(), 2, 'isentos contam como pagos');
+  await p.click('[data-act=iniFiltro][data-f=abertos]'); assert.strictEqual(await p.locator('#iniLista .row').count(), 74);
+  await p.click('[data-act=iniFiltro][data-f=proximos]');
+  const proxN = await p.evaluate(() => S.lancamentos.filter((l) => l.referencia === Core.mesAtual()).map((l) => Core.comStatus(l)).filter((l) => l.status === 'EM ABERTO' && l.dias !== null && l.dias <= (+S.config.diasAlerta || 3)).length);
+  assert.strictEqual(await p.locator('#iniLista .row').count(), proxN, 'vencendo em breve');
+  await p.click('[data-act=iniFiltro][data-f=todos]');
+  await p.selectOption('#iniOrdem', 'nome');
+  const nomesOrd = await p.locator('#iniLista .row .name').allInnerTexts();
+  assert.deepStrictEqual(nomesOrd, [...nomesOrd].sort((a, b) => a.localeCompare(b, 'pt-BR', { sensitivity: 'base' })), 'ordem alfabética');
+  await p.selectOption('#iniOrdem', 'situacao');
+  const ult = await p.locator('#iniLista .row .badge').last().innerText(); assert.ok(/GR[ÁA]TIS|PAGO/.test(ult), 'pagos por último');
+  await p.selectOption('#iniOrdem', 'vencimento');
+  // reabrir não gera de novo
+  await p.reload(); await p.waitForSelector('#iniLista .row'); await p.waitForTimeout(500);
+  assert.strictEqual(await p.locator('#iniLista .row').count(), 76, 'não duplicou');
   assert.ok((await txt(p, 'h1')).includes('Início'));
   assert.ok(await p.locator('.panel.danger').count(), 'painel de atrasados');
   if (shots) await p.screenshot({ path: shots + '/d-inicio.png' });
@@ -44,14 +68,9 @@ const shots = process.env.SHOTS || '';
   assert.ok((await txt(p, '.panel-b')).includes('R$') );
   if (shots) await p.screenshot({ path: shots + '/d-ficha.png' });
 
-  // gerar mensalidades de dezembro (só a Maria + quem ainda não tem)
-  await p.click('nav a[data-r=inicio]'); await p.click('[data-act=gerar]');
-  await p.waitForSelector('#gInfo b');
-  const info = await txt(p, '#gInfo');
-  assert.ok(/77 clientes receber/.test(info) || /clientes receber/.test(info), info);
-  if (shots) await p.screenshot({ path: shots + '/d-gerar.png' });
-  await p.click('#gOk'); await p.waitForSelector('#toast:not([hidden])');
-  // idempotência: gerar de novo não tem nada
+  // a Maria (cliente novo) já ganhou a mensalidade do mês; gerar o mês atual de novo não tem nada
+  await p.click('nav a[data-r=inicio]'); await p.waitForSelector('#iniLista .row');
+  assert.strictEqual(await p.locator('#iniLista .row').count(), 77, 'Maria entrou na lista do mês');
   await p.click('[data-act=gerar]'); await p.waitForSelector('#gInfo');
   assert.ok((await txt(p, '#gInfo')).includes('Nada a gerar')); await p.click('dialog [data-x]');
 
