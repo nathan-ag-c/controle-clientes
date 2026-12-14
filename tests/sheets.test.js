@@ -243,7 +243,11 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   await ad.click('#navAcessos'); await ad.click('[data-act=acCriarLista]'); await ad.waitForSelector('.codigo');
   const idLista = (await ad.innerText('.codigo')).trim(); assert.ok(G.planilhas[idLista]);
   G.planilhas[idLista].publica = true; G.cfg.acessosId = idLista; // = compartilhar "qualquer pessoa com o link" + variável ACESSOS_ID
-  await ad.reload(); await ad.waitForSelector('#fAc');
+  const adminP = Object.keys(G.planilhas).find((k) => G.planilhas[k].dono === 'amigo@gmail.com' && G.planilhas[k].sheets.Acessos);
+  G.planilhas[adminP].sheets.Acessos.push(['antes@gmail.com', 'Antes', '2026-12-14']); // liberado antes de a lista existir
+  await ad.reload(); await ad.waitForSelector('#fAc'); await ad.waitForTimeout(500);
+  assert.strictEqual(G.planilhas[idLista].sheets.lista.filter((r) => r && r[0]).length, 1, 'ao abrir Acessos a lista pública é sincronizada');
+  await ad.click('[data-act=acDel][data-e="antes@gmail.com"]'); await ad.waitForSelector('#toast:has-text("Acesso retirado")'); await ad.waitForTimeout(300);
   assert.strictEqual(await ad.locator('[data-act=acCriarLista]').count(), 0);
   await ad.fill('#fAc [name=nome]', 'Sócio'); await ad.fill('#fAc [name=email]', ' Socio@Gmail.com '); await ad.click('#fAc button');
   await ad.waitForSelector('#acLista :text("socio@gmail.com")'); if (process.env.SHOTS) await ad.screenshot({ path: process.env.SHOTS + '/acessos.png', fullPage: true });

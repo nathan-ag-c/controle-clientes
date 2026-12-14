@@ -389,6 +389,8 @@ async function carregarAcessos() {
   const lista = await run(() => Store.listarAcessos());
   if (!lista) return;
   S.acessos = lista;
+  // mantém a lista pública igual à sua (ex.: pessoas liberadas antes de a lista pública existir)
+  if (Acessos.listaPublicaId()) Acessos.publicar(lista.map((a) => a.email)).catch((e) => toast(e.message, { err: true }));
   const eu = Store.usuario();
   const el = $('#acLista'); if (!el) return;
   el.innerHTML = linhaAcesso({ email: eu.email, nome: eu.nome }, true) + (lista.length ? lista.map((a) => linhaAcesso(a)).join('') : '<div class="row static hint">Ninguém liberado ainda além de você.</div>');
