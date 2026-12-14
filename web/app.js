@@ -365,10 +365,10 @@ function exportarCSV() {
   baixar(`relatorio-${S.mes}.csv`, Core.csv(linhas), 'text/csv;charset=utf-8');
 }
 
-/* ---------- ACESSOS (só a administradora) ---------- */
+/* ---------- ACESSOS (só o(a) administrador(a)) ---------- */
 const souAdmin = () => Store.mode === 'sheets' && window.Acessos && Acessos.ativo && Acessos.ehAdmin(Store.usuario().email);
 function viewAcessos() {
-  if (!souAdmin()) return `<div class="page-head"><h1>Acessos</h1></div><section class="panel"><div class="panel-b">Só a conta administradora vê esta tela.</div></section>`;
+  if (!souAdmin()) return `<div class="page-head"><h1>Acessos</h1></div><section class="panel"><div class="panel-b">Só a conta de administrador(a) vê esta tela.</div></section>`;
   const semLista = !Acessos.listaPublicaId();
   return `<div class="page-head"><div><h1>Acessos</h1><div class="sub">Quem pode entrar no app. Cada pessoa vê só a própria planilha, e todas ficam no seu Google Drive.</div></div></div>
     ${semLista ? `<section class="panel warn"><div class="panel-h"><h2>⚠️ Falta um passo de configuração</h2></div><div class="panel-b">
@@ -381,7 +381,7 @@ function viewAcessos() {
     <section class="panel"><div class="panel-h"><h2>Pessoas com acesso</h2></div><div id="acLista"><div class="row static">Carregando…</div></div></section>`;
 }
 function linhaAcesso(a, admin) {
-  return `<div class="row static">${avatar(a.nome || a.email)}<div class="main"><div class="name">${esc(a.nome || a.email.split('@')[0])}${admin ? '<span class="tag">administradora</span>' : ''}</div>
+  return `<div class="row static">${avatar(a.nome || a.email)}<div class="main"><div class="name">${esc(a.nome || a.email.split('@')[0])}${admin ? '<span class="tag">administrador(a)</span>' : ''}</div>
     <div class="small">${a.codigo ? `código <b class="cod">${esc(a.codigo)}</b> · ` : ''}${esc(a.email)}${a.adicionadoEm ? ' · liberado em ' + Core.fmtData(a.adicionadoEm) : ''}${a.planilha ? ` · <a href="${esc(Planilhas.linkPara(a.planilha))}" target="_blank" rel="noopener">planilha</a>` : ''}</div></div>
     ${admin ? '' : `<div class="acts"><button class="btn sm danger" data-act="acDel" data-e="${esc(a.email)}">Retirar acesso</button></div>`}</div>`;
 }

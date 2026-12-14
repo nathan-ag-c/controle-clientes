@@ -1,5 +1,5 @@
 /* Camada de dados no GOOGLE SHEETS (API v4). Mesma interface de store-demo.js.
- * Cada pessoa tem a SUA planilha, todas guardadas no Drive da administradora (ver planilhas.js).
+ * Cada pessoa tem a SUA planilha, todas guardadas no Drive do(a) administrador(a) (ver planilhas.js).
  * Abas: Clientes, Lancamentos, Config (criadas automaticamente se faltarem).
  * Cada linha tem um "id". Antes de alterar/excluir, o app relê a coluna de ids para achar a
  * linha certa, mesmo que outra pessoa tenha incluído ou apagado linhas nesse meio tempo.
@@ -102,7 +102,7 @@
     ids.forEach((id) => delete brutos[aba][id]);
   }
 
-  /* ---------- qual planilha: administradora usa a dela; os outros, a que ela criou e compartilhou ---------- */
+  /* ---------- qual planilha: administrador(a) usa a dela; os outros, a que ela criou e compartilhou ---------- */
   const chavePlan = () => K_PLAN + ':' + (Auth.usuario().email || '?');
   async function acharOuCriarPlanilha(erro) {
     const salvo = Auth.LS.get(chavePlan());
@@ -134,7 +134,7 @@
   }
 
   const CAB_ACESSOS = ['email', 'nome', 'adicionadoEm', 'planilha', 'codigo de acesso'];
-  /* grava o código de acesso na aba Config da planilha da pessoa (a administradora é dona dela) */
+  /* grava o código de acesso na aba Config da planilha da pessoa (o(a) administrador(a) é dona dela) */
   async function gravarCodigo(id, codigo) {
     const url = 'https://sheets.googleapis.com/v4/spreadsheets/' + id + '/values/';
     const r = await Auth.request('GET', url + rng('Config!A:A'));
@@ -222,7 +222,7 @@
       return clone(cfg);
     },
 
-    /* ----- administradora: lista de acessos (aba "Acessos" da planilha dela) ----- */
+    /* ----- administrador(a): lista de acessos (aba "Acessos" da planilha dela) ----- */
     async listarAcessos() {
       await pronta(); await abaAcessos();
       const r = await api('GET', `/values/${rng('Acessos!A2:E')}`);

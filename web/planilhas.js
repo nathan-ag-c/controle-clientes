@@ -1,7 +1,7 @@
-/* Planilhas no Drive da ADMINISTRADORA.
- *  - Administradora: usa a planilha "Controle de Clientes" dela (criada pelo app no Drive dela).
- *  - Cada pessoa liberada: a administradora cria, pelo app, "Controle de Clientes – Nome" no Drive DELA
- *    e compartilha com a pessoa como editora. A planilha leva uma marca invisível (appProperties)
+/* Planilhas no Drive da ADMINISTRADOR(A).
+ *  - Administrador(a): usa a planilha "Controle de Clientes" dela (criada pelo app no Drive dela).
+ *  - Cada pessoa liberada: o(a) administrador(a) cria, pelo app, "Controle de Clientes – Nome" no Drive DELA
+ *    e compartilha com a pessoa como editor(a). A planilha leva uma marca invisível (appProperties)
  *    com o e-mail da pessoa.
  *  - No 1º acesso, a pessoa escolhe essa planilha no seletor do Google (Google Picker). Com a
  *    permissão drive.file, é isso que libera o app a abrir o arquivo. Vale para todos os aparelhos.
@@ -52,7 +52,7 @@
     return new Promise((ok) => {
       const view = new google.picker.DocsView(google.picker.ViewId.SPREADSHEETS)
         .setMode(google.picker.DocsViewMode.LIST).setQuery('Controle de Clientes').setIncludeFolders(false)
-        .setOwnedByMe(false); // só planilhas que a administradora compartilhou (esconde as da própria pessoa)
+        .setOwnedByMe(false); // só planilhas que o(a) administrador(a) compartilhou (esconde as da própria pessoa)
       new google.picker.PickerBuilder()
         .addView(view).setOAuthToken(Auth.token()).setDeveloperKey(CFG.apiKey)
         .setAppId(String(CFG.webClientId || '').split('-')[0]).setLocale('pt-BR')
@@ -74,28 +74,30 @@
       }
       const minha = (await buscar(`appProperties has { key='usuario' and value='${email.replace(/'/g, '')}' }`))[0];
       if (minha) return minha.id;
-      // ainda não escolheu: mostra o seletor
+      // ainda não abriu a planilha neste app: quem não foi liberado fica nesta tela;
+      // quem foi liberado escolhe a planilha compartilhada (uma vez só)
+      const esc = (t) => String(t).replace(/[<>&"]/g, '');
       return new Promise((resolve) => {
-        const pedir = (msg) => Auth.tela({
-          titulo: 'Abra sua planilha',
-          texto: 'Na próxima tela, escolha a planilha <b>"Controle de Clientes"</b> que foi compartilhada com você. Isso só é preciso uma vez.<br><br><small>Se nenhuma planilha aparecer, o seu acesso ainda não foi liberado: peça para a administradora.</small>',
-          erro: msg, botao: 'Escolher minha planilha',
-          onClick: async () => {
-            try {
-              const id = await escolher();
-              if (!id) return pedir('Você fechou o seletor sem escolher a planilha.');
-              const f = await req('GET', `${DRIVE}/${id}?fields=id,appProperties&supportsAllDrives=true`, undefined, 'Não consegui abrir essa planilha');
-              if (norm(f.appProperties && f.appProperties.usuario) !== email) return pedir('Essa não é a sua planilha. Escolha a "Controle de Clientes" com o seu nome.');
-              Auth.tela(null); resolve(id);
-            } catch (e) { pedir(e.message); }
-          },
+        const bloqueio = (msg) => Auth.tela({
+          titulo: 'Acesso não liberado',
+          texto: `A conta <b>${esc(email)}</b> ainda não tem acesso a este app. Peça para o(a) administrador(a) liberar o seu e-mail.<br><br><small>Já foi liberado(a)? Você recebeu um e-mail do Google com a planilha "Controle de Clientes" compartilhada com você. Toque abaixo para abrir.</small>`,
+          erro: msg, botao: 'Já fui liberado(a): abrir minha planilha', onClick: escolherAgora,
           botao2: 'Entrar com outra conta', onClick2: async () => { await Auth.sair(); location.reload(); }
         });
-        pedir(erro);
+        async function escolherAgora() {
+          try {
+            const id = await escolher();
+            if (!id) return bloqueio('Nenhuma planilha escolhida. Se nenhuma apareceu, o seu acesso ainda não foi liberado.');
+            const f = await req('GET', `${DRIVE}/${id}?fields=id,appProperties&supportsAllDrives=true`, undefined, 'Não consegui abrir essa planilha');
+            if (norm(f.appProperties && f.appProperties.usuario) !== email) return bloqueio('Essa não é a sua planilha. Escolha a "Controle de Clientes" com o seu nome.');
+            Auth.tela(null); resolve(id);
+          } catch (e) { bloqueio(/\(40[34]/.test(e.message) ? 'Essa planilha não está liberada para você.' : e.message); }
+        }
+        bloqueio(erro);
       });
     },
 
-    /* (administradora) cria a planilha da pessoa no Drive dela e compartilha como editora */
+    /* (administrador(a)) cria a planilha da pessoa no Drive dela e compartilha como editor(a) */
     async criarPara(email, nome) {
       email = norm(email);
       const id = await criar(`Controle de Clientes – ${nome || email}`, { usuario: email });
@@ -104,7 +106,7 @@
       return id;
     },
 
-    /* (administradora) tira o compartilhamento; a planilha continua com a administradora */
+    /* (administrador(a)) tira o compartilhamento; a planilha continua com o(a) administrador(a) */
     async descompartilhar(id, email) {
       email = norm(email);
       const d = await req('GET', `${DRIVE}/${id}/permissions?fields=permissions(id,emailAddress,role)`, undefined, 'Não consegui ver o compartilhamento da planilha');

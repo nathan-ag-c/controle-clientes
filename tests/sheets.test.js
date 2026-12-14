@@ -263,9 +263,9 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   }
   // A1) quem não foi liberado não tem planilha compartilhada: fica na tela de escolha, sem nada para escolher
   const s1 = await pagina('socio@gmail.com');
-  await s1.waitForSelector('#authScreen:has-text("Abra sua planilha")');
-  assert.ok((await s1.innerText('#authScreen')).includes('não foi liberado'));
-  // A2) administradora vê "Acessos", cria a lista pública e libera o sócio
+  await s1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
+  assert.ok((await s1.innerText('#authScreen')).includes('administrador(a)'));
+  // A2) administrador(a) vê "Acessos", cria a lista pública e libera o sócio
   const ad = await pagina('amigo@gmail.com'); await ad.waitForFunction(() => !document.getElementById('authScreen'));
   await ad.waitForSelector('#navAcessos:visible', { timeout: 8000 });
   await ad.click('#navAcessos'); await ad.click('[data-act=acCriarLista]'); await ad.waitForSelector('.codigo');
@@ -286,22 +286,22 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   assert.ok(await ad.locator(`.cod:text("${codSocio}")`).count(), 'código aparece na tela Acessos');
   assert.ok(!JSON.stringify(G.planilhas[idLista].sheets).includes('socio@'), 'lista pública não tem e-mail');
   const adminPlan = Object.keys(G.planilhas).find((k) => G.planilhas[k].dono === 'amigo@gmail.com' && G.planilhas[k].sheets.Acessos);
-  assert.ok(adminPlan && G.planilhas[adminPlan].sheets.Acessos[1][0] === 'socio@gmail.com', 'e-mails ficam na planilha privada da administradora');
+  assert.ok(adminPlan && G.planilhas[adminPlan].sheets.Acessos[1][0] === 'socio@gmail.com', 'e-mails ficam na planilha privada do(a) administrador(a)');
   const [ID_S, PS] = Object.entries(G.planilhas).find(([, P]) => (P.app || {}).usuario === 'socio@gmail.com');
-  assert.strictEqual(PS.dono, 'amigo@gmail.com', 'planilha do sócio fica no Drive da administradora');
+  assert.strictEqual(PS.dono, 'amigo@gmail.com', 'planilha do sócio fica no Drive do(a) administrador(a)');
   assert.strictEqual(PS.titulo, 'Controle de Clientes – Sócio'); assert.deepStrictEqual(PS.compart, ['socio@gmail.com']);
   assert.strictEqual(G.planilhas[adminPlan].sheets.Acessos[1][3], ID_S, 'guarda o ID da planilha na lista privada');
   await ad.fill('#fAc [name=email]', 'socio@gmail.com'); await ad.click('#fAc button'); await ad.waitForSelector('#toast.err:has-text("já tem acesso")');
   // A3) sócio entra: escolhe no seletor a planilha compartilhada (uma vez) e usa ela
-  await s1.reload(); await s1.waitForSelector('#authScreen:has-text("Abra sua planilha")', { timeout: 10000 });
+  await s1.reload(); await s1.waitForSelector('#authScreen:has-text("Acesso não liberado")', { timeout: 10000 });
   await s1.evaluate((id) => { window.__escolher = id; }, adminPlan); await s1.click('#authBtn'); // escolhe a planilha errada
-  await s1.waitForSelector('.auth-err'); assert.ok(await s1.locator('#authScreen:has-text("Abra sua planilha")').count());
+  await s1.waitForSelector('.auth-err'); assert.ok(await s1.locator('#authScreen:has-text("Acesso não liberado")').count());
   await s1.evaluate((id) => { window.__escolher = id; }, ID_S); await s1.click('#authBtn');
   await s1.waitForFunction(() => !document.getElementById('authScreen'), null, { timeout: 10000 });
   await s1.goto(BASE + '#/'); await s1.waitForSelector('#impArq', { state: 'attached' }); // planilha nova, vazia
   await s1.click('nav a[data-r=clientes]'); await s1.click('[data-act=novoCliente]'); await s1.fill('dialog [name=nome]', 'Cliente na planilha da Admin');
   await s1.fill('dialog [name=valor]', '40'); await s1.click('dialog button.primary'); await s1.waitForSelector('h1:has-text("Cliente na planilha da Admin")');
-  assert.strictEqual(PS.sheets.Clientes[1][1], 'Cliente na planilha da Admin', 'dado gravado na planilha do Drive da administradora');
+  assert.strictEqual(PS.sheets.Clientes[1][1], 'Cliente na planilha da Admin', 'dado gravado na planilha do Drive do(a) administrador(a)');
   assert.strictEqual(await s1.locator('#navAcessos:visible').count(), 0, 'sócio não vê a tela Acessos');
   // aparelho novo do sócio: acha a planilha sem precisar escolher de novo
   const s2 = await pagina('socio@gmail.com'); await s2.waitForFunction(() => !document.getElementById('authScreen'), null, { timeout: 10000 });
@@ -309,15 +309,15 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   await s2.click('nav a[data-r=clientes]'); await s2.click('.chip:has-text("Todos")'); await s2.waitForSelector('#cliLista .row');
   assert.ok((await s2.innerText('#cliLista')).includes('Cliente na planilha da Admin'));
   // A4) estranho não passa da escolha de planilha (não tem nenhuma compartilhada)
-  const e1 = await pagina('estranho@gmail.com'); await e1.waitForSelector('#authScreen:has-text("Abra sua planilha")');
+  const e1 = await pagina('estranho@gmail.com'); await e1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
   await e1.evaluate((id) => { window.__escolher = id; }, ID_S); await e1.click('#authBtn'); await e1.waitForSelector('.auth-err'); // nem escolhendo a do sócio
   // A4b) se o código da planilha não estiver na lista pública, bloqueia
   G.planilhas[idLista].sheets.lista[0][0] = 'XXXXXX'; await s2.reload(); await s2.waitForSelector('#authScreen:has-text("Acesso não liberado")');
   G.planilhas[idLista].sheets.lista[0][0] = codSocio; await s2.reload(); await s2.waitForFunction(() => !document.getElementById('authScreen'), null, { timeout: 10000 });
-  // A5) administradora retira o acesso do sócio → ele é barrado na próxima conferência
+  // A5) administrador(a) retira o acesso do sócio → ele é barrado na próxima conferência
   await ad.click('[data-act=acDel][data-e="socio@gmail.com"]'); await ad.waitForSelector('#toast:has-text("Acesso retirado")');
   assert.strictEqual(G.planilhas[idLista].sheets.lista.filter((r) => r && r[0]).length, 0);
-  assert.deepStrictEqual(PS.compart, [], 'compartilhamento retirado'); assert.ok(G.planilhas[ID_S], 'planilha continua com a administradora');
+  assert.deepStrictEqual(PS.compart, [], 'compartilhamento retirado'); assert.ok(G.planilhas[ID_S], 'planilha continua com o(a) administrador(a)');
   await s1.reload(); await s1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
 
   await b.close(); server.close();
