@@ -261,10 +261,10 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
     const pg = await c.newPage(); pg.on('pageerror', (e) => errs.push(e.message)); pg.on('dialog', (d) => d.accept());
     G.conta = conta; await pg.goto(BASE); await pg.click('#authBtn'); return pg;
   }
-  // A1) sem lista pública: só a administradora entra
+  // A1) quem não foi liberado não tem planilha compartilhada: fica na tela de escolha, sem nada para escolher
   const s1 = await pagina('socio@gmail.com');
-  await s1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
-  assert.ok((await s1.innerText('#authScreen')).includes('socio@gmail.com'));
+  await s1.waitForSelector('#authScreen:has-text("Abra sua planilha")');
+  assert.ok((await s1.innerText('#authScreen')).includes('não foi liberado'));
   // A2) administradora vê "Acessos", cria a lista pública e libera o sócio
   const ad = await pagina('amigo@gmail.com'); await ad.waitForFunction(() => !document.getElementById('authScreen'));
   await ad.waitForSelector('#navAcessos:visible', { timeout: 8000 });
@@ -279,8 +279,11 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   assert.strictEqual(await ad.locator('[data-act=acCriarLista]').count(), 0);
   await ad.fill('#fAc [name=nome]', 'Sócio'); await ad.fill('#fAc [name=email]', ' Socio@Gmail.com '); await ad.click('#fAc button');
   await ad.waitForSelector('#acLista :text("socio@gmail.com")'); if (process.env.SHOTS) await ad.screenshot({ path: process.env.SHOTS + '/acessos.png', fullPage: true });
-  const hashSocio = await ad.evaluate(() => Acessos.hash('socio@gmail.com'));
-  assert.deepStrictEqual(G.planilhas[idLista].sheets.lista.filter((r) => r && r[0]).map((r) => r[0]), [hashSocio]);
+  const linhaS = G.planilhas[Object.keys(G.planilhas).find((k) => G.planilhas[k].dono === 'amigo@gmail.com' && G.planilhas[k].sheets.Acessos)].sheets.Acessos.find((l) => l && l[0] === 'socio@gmail.com');
+  const codSocio = linhaS[4];
+  assert.ok(/^[A-Za-z0-9!#$%&*?]{6}$/.test(codSocio), 'código de 6 caracteres: ' + codSocio);
+  assert.deepStrictEqual(G.planilhas[idLista].sheets.lista.filter((r) => r && r[0]).map((r) => r[0]), [codSocio], 'lista pública só com o código');
+  assert.ok(await ad.locator(`.cod:text("${codSocio}")`).count(), 'código aparece na tela Acessos');
   assert.ok(!JSON.stringify(G.planilhas[idLista].sheets).includes('socio@'), 'lista pública não tem e-mail');
   const adminPlan = Object.keys(G.planilhas).find((k) => G.planilhas[k].dono === 'amigo@gmail.com' && G.planilhas[k].sheets.Acessos);
   assert.ok(adminPlan && G.planilhas[adminPlan].sheets.Acessos[1][0] === 'socio@gmail.com', 'e-mails ficam na planilha privada da administradora');
@@ -305,8 +308,12 @@ const campo = (aba, id, nome) => linhaDe(aba, id)[cabDe(aba).indexOf(nome)];
   assert.ok(!(await s2.evaluate(() => window.__pickerUsado)), 'não abriu o seletor de novo');
   await s2.click('nav a[data-r=clientes]'); await s2.click('.chip:has-text("Todos")'); await s2.waitForSelector('#cliLista .row');
   assert.ok((await s2.innerText('#cliLista')).includes('Cliente na planilha da Admin'));
-  // A4) estranho é barrado
-  const e1 = await pagina('estranho@gmail.com'); await e1.waitForSelector('#authScreen:has-text("Acesso não liberado")');
+  // A4) estranho não passa da escolha de planilha (não tem nenhuma compartilhada)
+  const e1 = await pagina('estranho@gmail.com'); await e1.waitForSelector('#authScreen:has-text("Abra sua planilha")');
+  await e1.evaluate((id) => { window.__escolher = id; }, ID_S); await e1.click('#authBtn'); await e1.waitForSelector('.auth-err'); // nem escolhendo a do sócio
+  // A4b) se o código da planilha não estiver na lista pública, bloqueia
+  G.planilhas[idLista].sheets.lista[0][0] = 'XXXXXX'; await s2.reload(); await s2.waitForSelector('#authScreen:has-text("Acesso não liberado")');
+  G.planilhas[idLista].sheets.lista[0][0] = codSocio; await s2.reload(); await s2.waitForFunction(() => !document.getElementById('authScreen'), null, { timeout: 10000 });
   // A5) administradora retira o acesso do sócio → ele é barrado na próxima conferência
   await ad.click('[data-act=acDel][data-e="socio@gmail.com"]'); await ad.waitForSelector('#toast:has-text("Acesso retirado")');
   assert.strictEqual(G.planilhas[idLista].sheets.lista.filter((r) => r && r[0]).length, 0);

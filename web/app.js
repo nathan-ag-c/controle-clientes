@@ -382,7 +382,7 @@ function viewAcessos() {
 }
 function linhaAcesso(a, admin) {
   return `<div class="row static">${avatar(a.nome || a.email)}<div class="main"><div class="name">${esc(a.nome || a.email.split('@')[0])}${admin ? '<span class="tag">administradora</span>' : ''}</div>
-    <div class="small">${esc(a.email)}${a.adicionadoEm ? ' · liberado em ' + Core.fmtData(a.adicionadoEm) : ''}${a.planilha ? ` · <a href="${esc(Planilhas.linkPara(a.planilha))}" target="_blank" rel="noopener">planilha</a>` : ''}</div></div>
+    <div class="small">${a.codigo ? `código <b class="cod">${esc(a.codigo)}</b> · ` : ''}${esc(a.email)}${a.adicionadoEm ? ' · liberado em ' + Core.fmtData(a.adicionadoEm) : ''}${a.planilha ? ` · <a href="${esc(Planilhas.linkPara(a.planilha))}" target="_blank" rel="noopener">planilha</a>` : ''}</div></div>
     ${admin ? '' : `<div class="acts"><button class="btn sm danger" data-act="acDel" data-e="${esc(a.email)}">Retirar acesso</button></div>`}</div>`;
 }
 async function carregarAcessos() {
@@ -391,8 +391,8 @@ async function carregarAcessos() {
   S.acessos = lista;
   // mantém tudo em dia: cria a planilha de quem ainda não tem e atualiza a lista pública
   if (Acessos.listaPublicaId()) {
-    if (lista.some((a) => !a.planilha)) { const s2 = await run(() => Store.salvarAcessos(lista)); if (s2) S.acessos = lista = s2; }
-    else Acessos.publicar(lista.map((a) => a.email)).catch((e) => toast(e.message, { err: true }));
+    if (lista.some((a) => !a.planilha || !a.codigo)) { const s2 = await run(() => Store.salvarAcessos(lista)); if (s2) S.acessos = lista = s2; }
+    else Acessos.publicar(lista.map((a) => a.codigo)).catch((e) => toast(e.message, { err: true }));
   }
   const eu = Store.usuario();
   const el = $('#acLista'); if (!el) return;

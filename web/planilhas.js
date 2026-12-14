@@ -78,7 +78,7 @@
       return new Promise((resolve) => {
         const pedir = (msg) => Auth.tela({
           titulo: 'Abra sua planilha',
-          texto: 'Na próxima tela, escolha a planilha <b>"Controle de Clientes"</b> que foi compartilhada com você. Isso só é preciso uma vez.',
+          texto: 'Na próxima tela, escolha a planilha <b>"Controle de Clientes"</b> que foi compartilhada com você. Isso só é preciso uma vez.<br><br><small>Se nenhuma planilha aparecer, o seu acesso ainda não foi liberado: peça para a administradora.</small>',
           erro: msg, botao: 'Escolher minha planilha',
           onClick: async () => {
             try {

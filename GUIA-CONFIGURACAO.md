@@ -20,14 +20,14 @@ Já está tudo configurado para `https://nathan-ag-c.github.io/controle-clientes
   - `GOOGLE_WEB_CLIENT_ID` = ID do cliente Web
   - `ADMIN_EMAILS` = e-mail da administradora (nathan2901@gmail.com)
   - `GOOGLE_API_KEY` = chave de API acima
-  - `ACESSOS_ID` = ID da planilha "Lista de acessos do app (nao editar)" (compartilhada como "Qualquer pessoa com o link: Leitor"; guarda só códigos, sem e-mails)
+  - `ACESSOS_ID` = ID da planilha "Lista de acessos do app (nao editar)" (compartilhada como "Qualquer pessoa com o link: Leitor"; guarda só os códigos de acesso de 6 caracteres, sem nomes nem e-mails)
 - Depois de mudar uma variável, rode **Actions → Publicar versão web → Run workflow**.
 - Cada alteração na branch `main` publica o site sozinho (aba **Actions → Publicar versão web**).
 
 ## Liberar uma pessoa (administradora)
 
 1. Entrar no app com a conta administradora → **🔐 Acessos**.
-2. Nome + e-mail da conta Google → **Liberar**. O app cria "Controle de Clientes – Nome" no Drive da administradora e compartilha com a pessoa (o Google manda um e-mail avisando).
+2. Nome + e-mail da conta Google → **Liberar**. O app cria "Controle de Clientes – Nome" no Drive da administradora, compartilha com a pessoa (o Google manda um e-mail avisando) e gera um **código de acesso** de 6 caracteres. O código aparece na tela Acessos e na aba "Acessos" da planilha da administradora (coluna "codigo de acesso", ao lado do nome), vai para a aba Config da planilha da pessoa e para a lista pública.
 3. **Retirar acesso** tira a pessoa do app e tira o compartilhamento. A planilha fica com a administradora.
 
 ## Primeiro uso de cada pessoa liberada

@@ -133,22 +133,38 @@
     if (upd.length) await api('POST', '/values:batchUpdate', { valueInputOption: 'RAW', data: upd });
   }
 
+  const CAB_ACESSOS = ['email', 'nome', 'adicionadoEm', 'planilha', 'codigo de acesso'];
+  /* grava o código de acesso na aba Config da planilha da pessoa (a administradora é dona dela) */
+  async function gravarCodigo(id, codigo) {
+    const url = 'https://sheets.googleapis.com/v4/spreadsheets/' + id + '/values/';
+    const r = await Auth.request('GET', url + rng('Config!A:A'));
+    if (r.status >= 300) throw new Error('Não consegui gravar o código na planilha da pessoa (' + r.status + ').');
+    const col = ((r.data && r.data.values) || []).map((l) => l[0]);
+    let n = col.indexOf('codigoAcesso') + 1;
+    const vals = col.length ? [] : [['chave', 'valor']];
+    if (!n) n = Math.max(col.length, 1) + 1;
+    const ini = col.length ? n : 1;
+    vals.push(['codigoAcesso', codigo]);
+    const w = await Auth.request('PUT', url + rng(`Config!A${ini}:B${ini + vals.length - 1}`) + '?valueInputOption=RAW', { values: vals });
+    if (w.status >= 300) throw new Error('Não consegui gravar o código na planilha da pessoa (' + w.status + ').');
+  }
+
   async function abaAcessos() {
     if (sheetIds.Acessos !== undefined) { await api('PUT', `/values/${rng('Acessos!A1:D1')}?valueInputOption=RAW`, { values: [['email', 'nome', 'adicionadoEm', 'planilha']] }); return; }
     const r = await api('POST', ':batchUpdate', { requests: [{ addSheet: { properties: { title: 'Acessos', gridProperties: { frozenRowCount: 1 } } } }] });
     sheetIds.Acessos = r.replies[0].addSheet.properties.sheetId;
-    await api('PUT', `/values/${rng('Acessos!A1:D1')}?valueInputOption=RAW`, { values: [['email', 'nome', 'adicionadoEm', 'planilha']] });
+    await api('PUT', `/values/${rng('Acessos!A1:E1')}?valueInputOption=RAW`, { values: [CAB_ACESSOS] });
   }
 
   let pronto = null;
   async function iniciar() {
     await Auth.garantir();
-    await Acessos.exigir(); // conta fora da lista de acessos fica bloqueada aqui
     planilhaId = await acharOuCriarPlanilha();
     try { await prepararAbas(); }
     catch (e) { // planilha apagada ou sem acesso: esquece e procura/cria de novo
       if (/não encontrada|permissão/.test(e.message) && Auth.LS.get(chavePlan())) {
         Auth.LS.del(chavePlan());
+        if (Acessos.ativo && !Acessos.ehAdmin(Auth.usuario().email)) return Acessos.bloquear(); // planilha deixou de ser compartilhada
         planilhaId = await acharOuCriarPlanilha(Acessos.ehAdmin(Auth.usuario().email) ? undefined : 'Não consegui abrir sua planilha. Se ela foi trocada, escolha de novo.');
         await prepararAbas();
       }
@@ -167,8 +183,9 @@
 
     async carregar() {
       await Auth.garantir(); await pronta();
-      await Acessos.exigir(); // confere de novo: acesso pode ter sido retirado
-      const r = await api('GET', '/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&' + Object.keys(ABAS).map((a) => 'ranges=' + rng(a)).join('&'));
+      let r;
+      try { r = await api('GET', '/values:batchGet?valueRenderOption=UNFORMATTED_VALUE&' + Object.keys(ABAS).map((a) => 'ranges=' + rng(a)).join('&')); }
+      catch (e) { if (Acessos.ativo && !Acessos.ehAdmin(Auth.usuario().email) && /não encontrada|permissão/.test(e.message)) { Auth.LS.del(chavePlan()); return Acessos.bloquear(); } throw e; }
       const out = { clientes: [], lancamentos: [], config: {} };
       Object.keys(ABAS).forEach((a, i) => {
         const vals = (r.valueRanges[i] || {}).values || [];
@@ -184,6 +201,7 @@
       });
       if (out.config.diasAlerta !== undefined) out.config.diasAlerta = parseInt(out.config.diasAlerta, 10) || 3;
       nomes = {}; out.clientes.forEach((c) => { nomes[c.id] = c.nome; });
+      await Acessos.exigir(out.config); // o código desta planilha precisa estar na lista de acessos
       return out;
     },
 
@@ -207,8 +225,8 @@
     /* ----- administradora: lista de acessos (aba "Acessos" da planilha dela) ----- */
     async listarAcessos() {
       await pronta(); await abaAcessos();
-      const r = await api('GET', `/values/${rng('Acessos!A2:D')}`);
-      return (r.values || []).filter((l) => l[0]).map((l) => ({ email: String(l[0]).trim().toLowerCase(), nome: l[1] || '', adicionadoEm: l[2] || '', planilha: l[3] || '' }));
+      const r = await api('GET', `/values/${rng('Acessos!A2:E')}`);
+      return (r.values || []).filter((l) => l[0]).map((l) => ({ email: String(l[0]).trim().toLowerCase(), nome: l[1] || '', adicionadoEm: l[2] || '', planilha: l[3] || '', codigo: l[4] ? String(l[4]) : '' }));
     },
     /* Grava a lista: cria e compartilha a planilha de quem entrou, descompartilha de quem saiu,
        e atualiza a lista pública. Também serve para sincronizar (chamada com a mesma lista). */
@@ -216,11 +234,17 @@
       await pronta(); await abaAcessos();
       const antes = await window.Store.listarAcessos();
       lista = lista.map((a) => ({ ...a }));
-      for (const a of lista) if (!a.planilha) a.planilha = await Planilhas.criarPara(a.email, a.nome);
+      for (const a of lista) {
+        if (!a.planilha) a.planilha = await Planilhas.criarPara(a.email, a.nome);
+        if (!a.codigo) { // código novo: vai para a planilha da pessoa e para as listas
+          a.codigo = Acessos.novoCodigo(lista.map((x) => x.codigo));
+          await gravarCodigo(a.planilha, a.codigo);
+        }
+      }
       for (const a of antes) if (a.planilha && !lista.some((x) => x.email === a.email)) await Planilhas.descompartilhar(a.planilha, a.email);
-      await api('POST', `/values/${rng('Acessos!A2:D')}:clear`, {});
-      if (lista.length) await api('PUT', `/values/${rng('Acessos!A2:D' + (lista.length + 1))}?valueInputOption=RAW`, { values: lista.map((a) => [a.email, a.nome, a.adicionadoEm, a.planilha]) });
-      await Acessos.publicar(lista.map((a) => a.email));
+      await api('POST', `/values/${rng('Acessos!A2:E')}:clear`, {});
+      if (lista.length) await api('PUT', `/values/${rng('Acessos!A2:E' + (lista.length + 1))}?valueInputOption=RAW`, { values: lista.map((a) => [a.email, a.nome, a.adicionadoEm, a.planilha, a.codigo]) });
+      await Acessos.publicar(lista.map((a) => a.codigo));
       return lista;
     },
 

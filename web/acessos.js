@@ -1,59 +1,73 @@
-/* Controle de acesso: só entra quem está na lista de e-mails liberados.
+/* Controle de acesso por CÓDIGO.
  *  - A conta administradora (APP_CONFIG.admins) sempre entra e vê a tela "Acessos".
- *  - A lista com os e-mails fica numa aba "Acessos" da planilha PRIVADA da administradora.
- *  - Para os outros aparelhos conseguirem conferir, o app publica uma "lista pública" só com o
- *    código (hash SHA-256) de cada e-mail, sem os e-mails em si. Ela é lida com a chave de API.
- * Observação: quem barra é o código do app (não o Google). Mesmo assim ninguém de fora chega aos
- * dados: cada planilha só pode ser aberta pela conta dona dela. */
+ *  - Cada pessoa liberada recebe um código aleatório de 6 caracteres (letras, números e símbolos).
+ *    O código fica: (1) na aba privada "Acessos" da administradora, ao lado do nome e do e-mail;
+ *    (2) na aba Config da planilha da pessoa (chave "codigoAcesso"); (3) na lista pública, sozinho.
+ *  - Para entrar, o app lê o código da planilha da pessoa e confere se ele está na lista pública.
+ *    A lista pública não tem nomes nem e-mails: só os códigos.
+ *  - Retirar o acesso tira o código da lista e o compartilhamento da planilha. */
 (function () {
   'use strict';
   const CFG = window.APP_CONFIG || {};
   const admins = (CFG.admins || []).map((e) => String(e).trim().toLowerCase()).filter(Boolean);
   const K_CACHE = 'mc_acesso_ok';
   const norm = (e) => String(e || '').trim().toLowerCase();
+  // sem letras/números parecidos (O/0, I/l/1) e sem símbolos que a planilha trata como fórmula (= + - @)
+  const ALFABETO = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789!#$%&*?';
 
-  async function hash(email) {
-    const dados = new TextEncoder().encode('controle-clientes|' + norm(email));
-    const h = await crypto.subtle.digest('SHA-256', dados);
-    return Array.from(new Uint8Array(h), (b) => b.toString(16).padStart(2, '0')).join('');
+  function novoCodigo(existentes) {
+    const usados = new Set(existentes || []);
+    for (;;) {
+      const b = new Uint32Array(6); crypto.getRandomValues(b);
+      const c = Array.from(b, (n) => ALFABETO[n % ALFABETO.length]).join('');
+      if (!usados.has(c)) return c;
+    }
+  }
+
+  async function lerLista() {
+    const r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CFG.acessosId}/values/${encodeURIComponent('lista!A:A')}?key=${encodeURIComponent(CFG.apiKey)}`);
+    if (!r.ok) throw new Error('Não consegui conferir a lista de acessos (' + r.status + ').');
+    const j = await r.json();
+    return (j.values || []).flat().map(String);
   }
 
   const Acessos = {
     ativo: admins.length > 0, // sem administradora configurada, não há controle de acesso
-    hash,
+    novoCodigo,
+    ALFABETO,
     ehAdmin: (email) => admins.includes(norm(email)),
     listaPublicaId: () => CFG.acessosId || '',
 
-    /* true = pode entrar; false = não está na lista. */
-    async permitido(email) {
-      if (!Acessos.ativo || Acessos.ehAdmin(email)) return true;
-      if (!CFG.acessosId || !CFG.apiKey) return false; // lista pública ainda não criada: só a administradora entra
-      const h = await hash(email);
-      let r;
+    /* true = o código desta planilha está na lista pública */
+    async permitido(codigo) {
+      if (!codigo || !CFG.acessosId || !CFG.apiKey) return false;
       try {
-        r = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CFG.acessosId}/values/${encodeURIComponent('lista!A:A')}?key=${encodeURIComponent(CFG.apiKey)}`);
-      } catch {
+        const ok = (await lerLista()).includes(String(codigo));
+        if (ok) Auth.LS.set(K_CACHE, JSON.stringify({ c: codigo, t: Date.now() })); else Auth.LS.del(K_CACHE);
+        return ok;
+      } catch (e) {
         // sem internet: vale a última conferência feita nas últimas 24 h
         const c = JSON.parse(Auth.LS.get(K_CACHE) || 'null');
-        if (c && c.h === h && Date.now() - c.t < 86400000) return true;
-        throw new Error('Sem conexão para conferir seu acesso.');
+        if (c && c.c === codigo && Date.now() - c.t < 86400000) return true;
+        throw e;
       }
-      if (!r.ok) throw new Error('Não consegui conferir a lista de acessos (' + r.status + ').');
-      const j = await r.json();
-      const ok = ((j.values || []).flat()).includes(h);
-      if (ok) Auth.LS.set(K_CACHE, JSON.stringify({ h, t: Date.now() })); else Auth.LS.del(K_CACHE);
-      return ok;
     },
 
-    /* Bloqueia o app se a conta não estiver liberada. Não resolve nesse caso. */
-    async exigir() {
-      const email = Auth.usuario().email;
-      if (await Acessos.permitido(email)) return;
+    /* Tela de bloqueio (não resolve) */
+    bloquear() {
+      const email = Auth.usuario().email || '';
       return new Promise(() => Auth.tela({
         titulo: 'Acesso não liberado',
         texto: `A conta <b>${email.replace(/[<>&"]/g, '')}</b> não tem acesso a este app. Peça para a administradora liberar o seu e-mail.`,
         botao: 'Entrar com outra conta', onClick: async () => { await Auth.sair(); location.reload(); }
       }));
+    },
+
+    /* Confere a conta que entrou. config = aba Config da planilha dela. */
+    async exigir(config) {
+      if (!Acessos.ativo || Acessos.ehAdmin(Auth.usuario().email)) return;
+      if (await Acessos.permitido(config && config.codigoAcesso)) return;
+      return Acessos.bloquear();
     },
 
     /* (administradora) cria a lista pública vazia e devolve o ID */
@@ -65,15 +79,15 @@
       return r.data.spreadsheetId;
     },
 
-    /* (administradora) regrava a lista pública com os hashes dos e-mails liberados */
-    async publicar(emails) {
+    /* (administradora) regrava a lista pública só com os códigos */
+    async publicar(codigos) {
       if (!CFG.acessosId) throw new Error('A lista pública ainda não foi configurada.');
-      const hs = await Promise.all(emails.map(hash));
       const base = `https://sheets.googleapis.com/v4/spreadsheets/${CFG.acessosId}/values/`;
       let r = await Auth.request('POST', base + encodeURIComponent('lista!A:A') + ':clear', {});
       if (r.status >= 300) throw new Error('Não consegui atualizar a lista pública (' + r.status + ').');
-      if (hs.length) {
-        r = await Auth.request('PUT', base + encodeURIComponent('lista!A1:A' + hs.length) + '?valueInputOption=RAW', { values: hs.map((h) => [h]) });
+      const cs = codigos.filter(Boolean);
+      if (cs.length) {
+        r = await Auth.request('PUT', base + encodeURIComponent('lista!A1:A' + cs.length) + '?valueInputOption=RAW', { values: cs.map((c) => [c]) });
         if (r.status >= 300) throw new Error('Não consegui atualizar a lista pública (' + r.status + ').');
       }
     }
