@@ -17,6 +17,7 @@ App para controlar clientes e mensalidades: ficha do cliente, lançamentos por m
 ## Mensalidades
 
 - **Automáticas:** ao abrir o app, as mensalidades do mês atual são criadas sozinhas para os clientes ativos (uma vez por mês; o mês fica anotado em Config → `mesesGerados`, então um lançamento apagado não volta). Cliente novo ganha a do mês na hora do cadastro. O botão **Gerar outro mês** serve para adiantar o mês seguinte.
+- **Isenção com prazo:** na ficha do cliente → Editar dados → marcar **Isento** (isso marca **Cliente ativo** sozinho) → **Por quanto tempo?** (sem prazo, 1/2/3/6/12 meses ou até um mês escolhido). Depois do prazo, a mensalidade volta a ser gerada com o valor do cliente. Fica na coluna `isentoAte` da aba Clientes.
 - **Início → Mensalidades do mês:** busca por cliente, filtros (Todos, Pagos, Não pagos, Vencendo em até N dias) e ordenação (data de vencimento, ordem alfabética, pago/não pago). As setas do "Resumo do mês" trocam o mês.
 
 ## Como os dados ficam na planilha

@@ -49,4 +49,11 @@ assert.strictEqual(al.vencidos.length, 1); assert.strictEqual(al.proximos.length
 // cliente inativo não gera alerta
 assert.strictEqual(C.alertas([{ id: 'a', ativo: false }], L, 3).vencidos.length, 0);
 assert.strictEqual(C.situacaoCliente({ id: 'a', ativo: true }, L).tag, 'EM ATRASO');
+// isenção com prazo: grátis até o mês informado, depois volta a cobrar o valor do cliente
+const ci = { id: 'i', ativo: true, isento: true, isentoAte: '2027-02', valor: 50, diaVencimento: 10 };
+assert.strictEqual(C.isentoEm(ci, '2027-02'), true); assert.strictEqual(C.isentoEm(ci, '2027-03'), false);
+assert.strictEqual(C.isentoEm({ ...ci, isentoAte: '' }, '2030-01'), true, 'sem prazo');
+assert.strictEqual(C.isentoEm({ ...ci, isento: false }, '2027-01'), false);
+let gi = C.gerarMensalidades([ci], [], '2027-01')[0]; assert.strictEqual(gi.pago, 'GRATIS'); assert.strictEqual(gi.valor, 0);
+gi = C.gerarMensalidades([ci], [], '2027-03')[0]; assert.strictEqual(gi.pago, 'NÃO'); assert.strictEqual(gi.valor, 50);
 console.log('core OK');

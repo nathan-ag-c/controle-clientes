@@ -9,7 +9,7 @@
   if (!window.Auth || !Auth.modo) return; // modo demonstração
 
   const ABAS = {
-    Clientes: ['id', 'nome', 'telefone', 'email', 'valor', 'diaVencimento', 'observacao', 'ativo', 'isento', 'atualizadoEm', 'atualizadoPor'],
+    Clientes: ['id', 'nome', 'telefone', 'email', 'valor', 'diaVencimento', 'observacao', 'ativo', 'isento', 'isentoAte', 'atualizadoEm', 'atualizadoPor'],
     Lancamentos: ['id', 'clienteId', 'cliente', 'referencia', 'valor', 'vencimento', 'forma', 'pago', 'dataPagamento', 'obs', 'atualizadoEm', 'atualizadoPor'],
     Config: ['chave', 'valor']
   };
@@ -56,7 +56,7 @@
   const LER = {
     Clientes: (o) => ({ id: String(o.id), nome: String(o.nome || ''), telefone: String(o.telefone || ''), email: String(o.email || ''),
       valor: num(o.valor), diaVencimento: Math.min(31, Math.max(1, parseInt(o.diaVencimento, 10) || 10)),
-      observacao: String(o.observacao || ''), ativo: bool(o.ativo, true), isento: bool(o.isento, false) }),
+      observacao: String(o.observacao || ''), ativo: bool(o.ativo, true), isento: bool(o.isento, false), isentoAte: o.isentoAte === '' || o.isentoAte == null ? '' : mes(o.isentoAte) }),
     Lancamentos: (o) => ({ id: String(o.id), clienteId: String(o.clienteId || ''), referencia: mes(o.referencia), valor: num(o.valor),
       vencimento: data(o.vencimento), forma: String(o.forma || 'PIX'), pago: String(o.pago || 'NÃO').toUpperCase().replace('NAO', 'NÃO'),
       dataPagamento: data(o.dataPagamento), obs: String(o.obs || '') })

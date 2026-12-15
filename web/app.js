@@ -265,7 +265,7 @@ function listaClientes() {
     const tag = s.tag === 'EM ATRASO' ? `<span class="badge b-EM-ATRASO">Em atraso · ${plural(s.diasAtraso, 'dia', 'dias')}</span>` : badge(s.tag === 'EM DIA' ? 'EM DIA' : s.tag);
     return `<div class="row" data-go="#/cliente/${c.id}">${avatar(c.nome)}<div class="main"><div class="name">${esc(c.nome)}</div>
       <div class="small">${esc(c.telefone || 'sem telefone')}${s.proximo ? ' · próx. venc. ' + Core.fmtData(s.proximo.vencimento) : ''}</div></div>
-      <div style="text-align:right"><div class="val">${c.isento ? 'isento' : Core.brl(c.valor)}</div><div class="small">${tag}</div></div></div>`;
+      <div style="text-align:right"><div class="val">${Core.isentoEm(c) ? 'isento' : Core.brl(c.valor)}</div><div class="small">${tag}</div></div></div>`;
   }).join('') : `<div class="empty">${S.clientes.length ? 'Nenhum cliente encontrado.' : 'Nenhum cliente ainda. Clique em “+ Novo cliente”.'}</div>`;
 }
 
@@ -282,7 +282,7 @@ function viewFicha(id) {
       <div class="head-actions"><button class="btn wa ${pend ? '' : 'disabled'}" data-act="cobrar" data-c="${c.id}">💬 Cobrar no WhatsApp</button><button class="btn" data-act="editarCliente" data-c="${c.id}">✎ Editar dados</button></div></div>
     <section class="panel"><div class="panel-h"><h2>Dados</h2></div><div class="panel-b"><dl class="info">
       <div><dt>Telefone</dt><dd>${esc(c.telefone) || '—'}</dd></div><div><dt>E-mail</dt><dd>${esc(c.email) || '—'}</dd></div>
-      <div><dt>Mensalidade</dt><dd>${c.isento ? 'Isento (grátis)' : Core.brl(c.valor)}</dd></div><div><dt>Vence todo dia</dt><dd>${esc(c.diaVencimento)}</dd></div></dl></div></section>
+      <div><dt>Mensalidade</dt><dd>${textoIsencao(c)}</dd></div><div><dt>Vence todo dia</dt><dd>${esc(c.diaVencimento)}</dd></div></dl></div></section>
     <section class="panel"><div class="panel-h"><h2>Observações</h2><button class="btn sm" data-act="salvarObs" data-c="${c.id}">Salvar</button></div>
       <div class="panel-b"><textarea id="obsCli" placeholder="Anotações sobre este cliente…" aria-label="Observações">${esc(c.observacao)}</textarea></div></section>
     <section class="panel"><div class="panel-h"><h2>Histórico de pagamentos</h2><button class="btn sm" data-act="novoLanc" data-c="${c.id}">+ Lançamento</button></div>
@@ -294,6 +294,13 @@ function viewFicha(id) {
         : '<div class="empty">Sem lançamentos ainda.</div>'}</section>`;
 }
 
+function textoIsencao(c) {
+  if (!c.isento) return Core.brl(c.valor);
+  if (!c.isentoAte) return 'Isento (grátis), sem prazo';
+  if (Core.isentoEm(c)) return `Isento até ${Core.fmtMes(c.isentoAte)}${+c.valor ? `, depois ${Core.brl(c.valor)}` : ''}`;
+  return `${Core.brl(c.valor)} <span class="hint">(isenção terminou em ${Core.fmtMes(c.isentoAte)})</span>`;
+}
+const PRAZOS_ISENCAO = [['', 'Sem prazo'], ['1', '1 mês (só este mês)'], ['2', '2 meses'], ['3', '3 meses'], ['6', '6 meses'], ['12', '12 meses'], ['mes', 'Até um mês que eu escolher…']];
 function abrirCliente(c) {
   const novo = !c; c = c || { nome: '', telefone: '', email: '', valor: '', diaVencimento: 10, observacao: '', ativo: true, isento: false };
   dialog(`<form class="dlg" id="fCli" autocomplete="off"><h2>${novo ? 'Novo cliente' : 'Editar cliente'}</h2><div class="grid">
@@ -304,12 +311,28 @@ function abrirCliente(c) {
     <label>Vence todo dia<input name="diaVencimento" type="number" inputmode="numeric" min="1" max="31" required value="${esc(c.diaVencimento)}"></label>
     <label class="chk"><input type="checkbox" name="ativo" ${c.ativo !== false ? 'checked' : ''}> Cliente ativo (recebe mensalidade)</label>
     <label class="chk"><input type="checkbox" name="isento" ${c.isento ? 'checked' : ''}> Isento (grátis)</label>
+    <div class="full isen-box" id="isenBox" ${c.isento ? '' : 'hidden'}>
+      <label>Por quanto tempo?<select name="isenPrazo">${PRAZOS_ISENCAO.map(([v, t]) => `<option value="${v}" ${(c.isentoAte ? 'mes' : '') === v ? 'selected' : ''}>${t}</option>`).join('')}</select></label>
+      <label id="isenMesL" ${c.isentoAte ? '' : 'hidden'}>Isento até (inclusive)<input name="isenAte" type="month" min="${Core.mesAtual()}" value="${esc(c.isentoAte || '')}"></label>
+      <p class="hint full" id="isenInfo" style="margin:0"></p></div>
     <label class="full">Observações<textarea name="observacao">${esc(c.observacao)}</textarea></label></div>
     <p class="hint" style="margin:0">Mudar a mensalidade vale para os próximos meses; os já gerados não mudam.</p>
     <div class="error" id="cErr" hidden></div>
     <div class="dlg-actions">${novo ? '' : '<button type="button" class="btn danger left" id="cDel">Excluir cliente</button>'}<button type="button" class="btn" data-x>Cancelar</button><button class="btn primary">Salvar</button></div></form>`, (d) => {
     $('[data-x]', d).onclick = () => d.close();
     $('[name=nome]', d).focus();
+    const fe = $('#fCli', d).elements;
+    const ateDe = () => { const p = fe.isenPrazo.value; return p === 'mes' ? fe.isenAte.value : p ? Core.addMeses(Core.mesAtual(), +p - 1) : ''; };
+    const infoIsen = () => {
+      $('#isenBox', d).hidden = !fe.isento.checked;
+      $('#isenMesL', d).hidden = fe.isenPrazo.value !== 'mes';
+      const ate = ateDe(), v = parseFloat(fe.valor.value) || 0;
+      $('#isenInfo', d).textContent = !fe.isento.checked ? '' : !ate ? 'Fica grátis até você desmarcar “Isento”.'
+        : `Grátis até ${Core.fmtMes(ate)}. ${v ? `Depois volta a pagar ${Core.brl(v)} (valor da mensalidade acima).` : 'Preencha a mensalidade acima para ela voltar a ser cobrada depois.'}`;
+    };
+    fe.isento.onchange = () => { if (fe.isento.checked) fe.ativo.checked = true; infoIsen(); }; // isento é sempre cliente ativo
+    fe.isenPrazo.onchange = () => { if (fe.isenPrazo.value === 'mes' && !fe.isenAte.value) fe.isenAte.value = Core.mesAtual(); infoIsen(); };
+    fe.isenAte.oninput = infoIsen; fe.valor.oninput = infoIsen; infoIsen();
     if (!novo) $('#cDel', d).onclick = async () => {
       const n = S.lancamentos.filter((l) => l.clienteId === c.id).length;
       if (!confirm(`Excluir ${c.nome}?\n\nIsso também apaga ${plural(n, 'lançamento', 'lançamentos')} do histórico e não pode ser desfeito.\nSe ele só parou de pagar, prefira desmarcar “Cliente ativo”.`)) return;
@@ -321,8 +344,10 @@ function abrirCliente(c) {
       e.preventDefault(); const f = e.target.elements;
       const dia = parseInt(f.diaVencimento.value, 10);
       if (!(dia >= 1 && dia <= 31)) { $('#cErr', d).textContent = 'O dia de vencimento deve ser entre 1 e 31.'; $('#cErr', d).hidden = false; return; }
+      const isentoAte = f.isento.checked ? ateDe() : '';
+      if (f.isento.checked && f.isenPrazo.value === 'mes' && !/^\d{4}-\d{2}$/.test(isentoAte)) { $('#cErr', d).textContent = 'Escolha até que mês o cliente fica isento.'; $('#cErr', d).hidden = false; return; }
       const obj = { ...c, nome: f.nome.value.trim().replace(/\s+/g, ' '), telefone: f.telefone.value.trim(), email: f.email.value.trim(),
-        valor: parseFloat(f.valor.value) || 0, diaVencimento: dia, observacao: f.observacao.value.trim(), ativo: f.ativo.checked, isento: f.isento.checked };
+        valor: parseFloat(f.valor.value) || 0, diaVencimento: dia, observacao: f.observacao.value.trim(), ativo: f.ativo.checked, isento: f.isento.checked, isentoAte };
       if (!obj.nome) return;
       const s = await run(() => Store.salvarCliente(obj)); if (!s) return;
       const i = S.clientes.findIndex((x) => x.id === s.id); if (i >= 0) S.clientes[i] = s; else S.clientes.push(s);
@@ -335,7 +360,7 @@ function abrirCliente(c) {
 function abrirLancamento(l, clienteId) {
   const novo = !l; const c = cliente(clienteId || l.clienteId);
   const ref0 = Core.mesAtual();
-  l = l || { clienteId: c.id, referencia: ref0, valor: c.isento ? 0 : c.valor, vencimento: Core.vencimentoDoMes(ref0, c.diaVencimento), forma: 'PIX', pago: c.isento ? 'GRATIS' : 'NÃO', dataPagamento: '', obs: '' };
+  l = l || { clienteId: c.id, referencia: ref0, valor: Core.isentoEm(c, ref0) ? 0 : c.valor, vencimento: Core.vencimentoDoMes(ref0, c.diaVencimento), forma: 'PIX', pago: Core.isentoEm(c, ref0) ? 'GRATIS' : 'NÃO', dataPagamento: '', obs: '' };
   dialog(`<form class="dlg" id="fLan" autocomplete="off"><h2>${novo ? 'Novo lançamento' : 'Editar lançamento'} <span class="hint" style="font-weight:400">· ${esc(c.nome)}</span></h2><div class="grid">
     <label>Mês de referência<input type="month" name="referencia" required value="${esc(l.referencia)}"></label>
     <label>Valor (R$)<input name="valor" type="number" inputmode="decimal" step="0.01" min="0" required value="${esc(l.valor)}"></label>

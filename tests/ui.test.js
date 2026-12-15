@@ -80,6 +80,28 @@ const shots = process.env.SHOTS || '';
   assert.ok((await txt(p, '.row.static')).toLowerCase().includes('dezembro/2026'));
   assert.ok((await p.locator('.row.static').first().innerText()).includes('31/12/2026'));
 
+  // isenção com prazo: marcar "Isento" liga "Cliente ativo" e mostra o prazo
+  await p.click('[data-act=editarCliente]'); await p.waitForSelector('dialog #fCli');
+  assert.ok(await p.locator('dialog #isenBox').isHidden(), 'prazo escondido sem isenção');
+  await p.uncheck('dialog [name=ativo]'); await p.check('dialog [name=isento]');
+  assert.ok(await p.locator('dialog [name=ativo]').isChecked(), 'isento marca cliente ativo');
+  assert.ok(await p.locator('dialog #isenBox').isVisible());
+  assert.ok((await txt(p, 'dialog #isenInfo')).includes('até você desmarcar'), 'sem prazo por padrão');
+  await p.selectOption('dialog [name=isenPrazo]', '3');
+  const ate3 = await p.evaluate(() => Core.fmtMes(Core.addMeses(Core.mesAtual(), 2)));
+  assert.ok((await txt(p, 'dialog #isenInfo')).includes('Grátis até ' + ate3) && (await txt(p, 'dialog #isenInfo')).includes('30,00'));
+  await p.selectOption('dialog [name=isenPrazo]', 'mes'); assert.ok(await p.locator('dialog [name=isenAte]').isVisible());
+  await p.selectOption('dialog [name=isenPrazo]', '3');
+  await p.click('dialog button.primary'); await p.waitForSelector('#toast:has-text("Cliente salvo")');
+  assert.ok((await txt(p, '.info')).includes('Isento até ' + ate3), await txt(p, '.info'));
+  const ia = await p.evaluate(() => S.clientes.find((c) => c.nome === 'Maria Teste'));
+  assert.strictEqual(ia.isentoAte, await p.evaluate(() => Core.addMeses(Core.mesAtual(), 2)));
+  // reabrir mostra o prazo salvo; tirar a isenção volta ao normal
+  await p.click('[data-act=editarCliente]'); assert.strictEqual(await p.inputValue('dialog [name=isenPrazo]'), 'mes');
+  await p.uncheck('dialog [name=isento]'); assert.ok(await p.locator('dialog #isenBox').isHidden());
+  await p.click('dialog button.primary'); await p.waitForSelector('#toast:has-text("Cliente salvo")');
+  assert.strictEqual(await p.evaluate(() => S.clientes.find((c) => c.nome === 'Maria Teste').isentoAte), '');
+
   // marcar pago + desfazer
   await p.click('.row.static [data-act=pagar]'); assert.ok((await p.locator('.row.static .badge').first().innerText()).includes('PAGO'));
   await p.click('#toastAct'); await p.waitForTimeout(200);

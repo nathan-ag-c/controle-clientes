@@ -48,14 +48,16 @@
 
   /* ---------- mensalidades recorrentes ---------- */
   // Para cada cliente ativo sem lançamento naquele mês, cria um com o valor atual. Nunca duplica, nunca altera meses antigos.
+  /* isento naquele mês? (isentoAte = último mês da isenção, 'YYYY-MM'; vazio = sem prazo) */
+  Core.isentoEm = (c, ref) => !!(c && c.isento && (!c.isentoAte || (ref || Core.mesAtual()) <= c.isentoAte));
   Core.gerarMensalidades = (clientes, lancamentos, ref) => {
     const jaTem = new Set(lancamentos.filter((l) => l.referencia === ref).map((l) => l.clienteId));
     return clientes
-      .filter((c) => c.ativo !== false && !jaTem.has(c.id) && (c.isento || +c.valor > 0))
+      .filter((c) => c.ativo !== false && !jaTem.has(c.id) && (Core.isentoEm(c, ref) || +c.valor > 0))
       .map((c) => ({
-        clienteId: c.id, referencia: ref, valor: c.isento ? 0 : +c.valor || 0,
+        clienteId: c.id, referencia: ref, valor: Core.isentoEm(c, ref) ? 0 : +c.valor || 0,
         vencimento: Core.vencimentoDoMes(ref, c.diaVencimento), forma: c.forma || 'PIX',
-        pago: c.isento ? 'GRATIS' : 'NÃO', dataPagamento: '', obs: ''
+        pago: Core.isentoEm(c, ref) ? 'GRATIS' : 'NÃO', dataPagamento: '', obs: ''
       }));
   };
 
@@ -93,7 +95,7 @@
       valorVencido: soma(venc),
       diasAtraso: venc.length ? Math.max(...venc.map((x) => -x.dias)) : 0,
       proximo: aberto[0] || null,
-      tag: !cliente.ativo ? 'INATIVO' : venc.length ? 'EM ATRASO' : cliente.isento ? 'ISENTO' : 'EM DIA'
+      tag: !cliente.ativo ? 'INATIVO' : venc.length ? 'EM ATRASO' : Core.isentoEm(cliente) ? 'ISENTO' : 'EM DIA'
     };
   };
 
